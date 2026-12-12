@@ -230,7 +230,7 @@ function commitMe(next, extra) {
   const priv = {
     sharing: next.sharing === true, spot: next.spot || null, free: next.free || 0,
     mood: next.mood || null, note: next.note || null, noteAt: next.noteAt || 0,
-    friends: next.friends || {}, meets: next.meets || [], plans: livePlans(next.plans), rsvp: liveRsvp(next.rsvp),
+    friends: next.friends || {}, meets: next.meets || [], plans: livePlans(next.plans), rsvp: liveRsvp(next.rsvp), joinFree: next.joinFree || {},
     createdAt: next.createdAt || now(), updatedAt: next.updatedAt
   };
   const ops = [setOp("profiles/" + id, profile), setOp("people/" + id, priv)];
@@ -386,6 +386,38 @@ function goingIds(id, owner) {
     if (f !== owner && mark && mark.owner === owner) ids.push(f);
   }
   return ids;
+}
+
+/* Katıl on a free friend: the joiner writes into their own document, joinFree: friend id -> that friend's free time.
+   A join counts only while that same free time lasts, so an old join stops counting once the friend is free again. */
+const joinedFree = id => {
+  const m = me(), f = state.people[id];
+  return !!(m && f && isFree(f) && m.joinFree && m.joinFree[id] === f.free);
+};
+/* The mutual friends who have joined our free time right now. */
+function joinersFree() {
+  const m = me();
+  if (!m || !isFree(m)) return [];
+  return friendIds(m).filter(id => {
+    const o = state.people[id];
+    return isMutual(id) && !!o && !!o.joinFree && o.joinFree[state.myId] === m.free;
+  });
+}
+function toggleJoinFree(id) {
+  const L = T[state.lang], f = state.people[id];
+  if (!me() || !f || !isMutual(id) || !isFree(f)) return;
+  const on = joinedFree(id);
+  changeMe(d => {
+    const j = {};
+    for (const k of Object.keys(d.joinFree || {})) {
+      const o = state.people[k];
+      if (k !== id && isFree(o) && o.free === d.joinFree[k]) j[k] = d.joinFree[k];   // keep only joins still in their free time
+    }
+    if (!on) j[id] = f.free;
+    d.joinFree = j;
+    return d;
+  });
+  toast(on ? L.freeJoinOff : L.freeJoinOn(nameOf(id)), true);
 }
 
 /* Friends. A request is a document from the person who adds to the person who is added.

@@ -23,6 +23,7 @@ Bu klasör (`web-standalone`) GitHub Pages'e yüklenecek siteyi içerir. Kuralla
 
 - **Lista:** Üstteki **Lista** ile bütün arkadaşlarını tek listede görürsün. Konumu kapalı olanlar da listededir; bir arkadaşın konumu yalnızca karşılıklı arkadaş olduğunuzda ve o paylaşıyorsa görünür.
 - **Suunnitelmat:** İleri bir gün ve saat için plan oluşturursun (gün, başlangıç, isteğe bağlı bitiş ve yer). Planı yalnızca karşılıklı arkadaşların görür, **Tulen** ile katılabilirler. Bitiş saati yoksa plan başlangıçtan 3 saat sonra kendiliğinden kaybolur.
+- **Katıl:** Karşılıklı bir arkadaşın Free Now'u açtığında onun kartında **Katıl** düğmesi çıkar. Katılım yalnızca o Free Now süresi boyunca geçerlidir. Free Now açan kişiye katılan her arkadaş için bildirim çıkar ve düğmenin yanında katılan sayısı görünür. Katılım, katılan kişinin karşılıklı arkadaşları tarafından da görülebilir (plan katılımı gibi).
 - Bu özellikler mevcut Firestore kurallarını kullanır; kuralları yeniden yayımlaman gerekmez.
 
 ## Bilinen sınırlar

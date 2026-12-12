@@ -21,15 +21,27 @@ function renderChrome() {
   const sh = $("shareBtn");
   sh.className = "share" + (mine ? " on" : "");
   sh.innerHTML = `<span><span class="dot"></span>${mine ? L.shareOn : L.shareOff}</span><small>${mine ? L.shareSubOn : L.shareSubOff}</small>`;
-  const fr = $("freeBtn");
+  const fr = $("freeBtn"), joiners = free ? joinersFree().length : 0;
   fr.className = "free" + (free ? " on" : "");
-  fr.innerHTML = `<span>${L.free}</span><small>${free ? L.freeOn(Math.max(1, Math.ceil((m.free - now()) / 60000))) : L.freeSub}</small>`;
+  fr.innerHTML = `<span>${L.free}</span><small>${free ? L.freeOn(Math.max(1, Math.ceil((m.free - now()) / 60000))) + (joiners ? " · " + L.freeJoiners(joiners) : "") : L.freeSub}</small>`;
   $("placeBar").hidden = !state.placing;
   $("placeText").textContent = L.placeText;
   $("gpsBtn").textContent = L.gpsBtn;
   $("placeCancel").textContent = L.cancel;
 }
-function renderAll() { renderChrome(); renderMap(); renderPanel(); refreshOpenSheet(); }
+function renderAll() { noticeChanges(); renderChrome(); renderMap(); renderPanel(); refreshOpenSheet(); }
+/* Toasts for what changed since the last render: a mutual friend turns free, or someone joins our free time. The first
+   render only sets the baseline, so nothing is announced when the app starts. */
+let seenFree = null, seenJoiners = null;
+function noticeChanges() {
+  const L = T[state.lang], m = me();
+  if (!m) { seenFree = seenJoiners = null; return; }
+  const free = friendIds(m).filter(id => isMutual(id) && isFree(state.people[id]));
+  const joiners = joinersFree();
+  if (seenFree) for (const id of free) if (!seenFree.includes(id)) toast(L.freeFriend(nameOf(id)), true);
+  if (seenJoiners) for (const id of joiners) if (!seenJoiners.includes(id)) toast(L.freeJoinedYou(nameOf(id)), true);
+  seenFree = free; seenJoiners = joiners;
+}
 
 /* Views: the map, a list of all friends, and plans. The list and the plans cover the map with a panel. */
 function setView(v) {
@@ -228,7 +240,11 @@ function openFriend(id) {
   const actions = isMutual(id)
     ? `<div class="actions"><button class="btn primary" type="button" data-act="route" data-id="${esc(id)}">${state.route === id ? L.stopRoute : L.go}</button><button class="btn" type="button" data-act="meet" data-id="${esc(id)}">${L.meet}</button><button class="btn" type="button" data-act="remove" data-id="${esc(id)}">${L.remove}</button></div>`
     : `<div class="actions" style="grid-template-columns:1fr"><button class="btn" type="button" data-act="remove" data-id="${esc(id)}">${L.remove}</button></div>`;
-  openSheet("friend", `<div class="head"><div class="av" style="background:${safeColor(f.color)}">${esc(initials(f.name))}</div><div><h2>${esc(f.name || L.unknown)}</h2><div class="sub">${esc(sub)}</div></div></div>${note}${actions}`);
+  const joined = joinedFree(id);
+  const joinBtn = isMutual(id) && isFree(f)
+    ? `<button class="btn primary wide" type="button" data-act="joinFree" data-id="${esc(id)}" aria-pressed="${joined}">${joined ? L.freeJoined : L.freeJoin}</button>`
+    : "";
+  openSheet("friend",`<div class="head"><div class="av" style="background:${safeColor(f.color)}">${esc(initials(f.name))}</div><div><h2>${esc(f.name || L.unknown)}</h2><div class="sub">${esc(sub)}</div></div></div>${note}${joinBtn}${actions}`);
 }
 
 function openFriends() {
@@ -337,6 +353,7 @@ document.addEventListener("click", e => {
     }
     case "route": state.route = state.route === id ? null : id; renderMap(); return openFriend(id);
     case "meet": return logMeet(id);
+    case "joinFree": return toggleJoinFree(id);
     case "remove": removeFriend(id); return state.sheet === "friend" ? closeSheet() : openFriends();
     case "accept": befriend(id); toast(T[state.lang].nowMutual(nameOf(id)), true); return state.sheet === "friends" ? openFriends() : undefined;
     case "publish": {
