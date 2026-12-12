@@ -500,7 +500,7 @@ function placeSpot(x, y) {
 function applySpot(mode, spot) {
   const L = T[state.lang];
   state.placing = null;
-  if (mode === "onboard") { state.draft.spot = spot; return openOnboard(); }
+  if (mode === "onboard") { state.draft.spot = spot; renderAll(); return openOnboard(); }
   changeMe(d => { d.spot = spot; d.sharing = true; return d; });
   toast(L.shareOnToast, true);
   renderAll();
@@ -509,7 +509,7 @@ function useGps(mode) {
   const L = T[state.lang];
   if (!mode) return;
   if (!navigator.geolocation) return toast(L.gpsNo);
-  toast(L.gpsWait, true);
+  toast(L.gpsWait);
   navigator.geolocation.getCurrentPosition(
     p => {
       const spot = spotFromLatLon(p.coords.latitude, p.coords.longitude);

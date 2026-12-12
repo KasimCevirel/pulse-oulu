@@ -15,15 +15,15 @@ function renderChrome() {
   $("circles").hidden = state.view === "plans";
   $("zoomBox").hidden = state.view !== "map";
   const shown = state.view === "list" ? listIds().length : visibleIds().length;
-  $("circles").innerHTML = [["all", L.all], ["free", L.freeF], ["near", L.near]]
-    .map(([k, l]) => `<button type="button" aria-pressed="${state.filter === k}" data-c="${k}">${l}</button>`).join("")
+  $("circles").innerHTML = `<div class="chipscroll">${[["all", L.all], ["free", L.freeF], ["near", L.near]]
+    .map(([k, l]) => `<button type="button" aria-pressed="${state.filter === k}" data-c="${k}">${l}</button>`).join("")}</div>`
     + `<span class="count">${state.view === "list" ? L.listCount(shown) : L.count(shown)}</span>`;
   const sh = $("shareBtn");
   sh.className = "share" + (mine ? " on" : "");
   sh.innerHTML = `<span><span class="dot"></span>${mine ? L.shareOn : L.shareOff}</span><small>${mine ? L.shareSubOn : L.shareSubOff}</small>`;
   const fr = $("freeBtn"), joiners = free ? joinersFree().length : 0;
   fr.className = "free" + (free ? " on" : "");
-  fr.innerHTML = `<span>${L.free}</span><small>${free ? L.freeOn(Math.max(1, Math.ceil((m.free - now()) / 60000))) + (joiners ? " · " + L.freeJoiners(joiners) : "") : L.freeSub}</small>`;
+  fr.innerHTML = `<span><span class="dot"></span>${L.free}</span><small>${free ? L.freeOn(Math.max(1, Math.ceil((m.free - now()) / 60000))) + (joiners ? " · " + L.freeJoiners(joiners) : "") : L.freeSub}</small>`;
   $("placeBar").hidden = !state.placing;
   $("placeText").textContent = L.placeText;
   $("gpsBtn").textContent = L.gpsBtn;
@@ -130,7 +130,7 @@ function planCard(x) {
   const armed = state.planArm === x.id;
   const action = x.mine
     ? `<button class="btn small${armed ? " danger" : ""}" type="button" data-act="delPlan" data-id="${esc(x.id)}">${armed ? L.planAsk : L.remove}</button>`
-    : `<button class="btn small${going ? " primary" : ""}" type="button" data-act="going" data-id="${esc(x.id)}" data-owner="${esc(x.owner)}" data-end="${x.end}">${going ? L.planGoingOn : L.planGoing}</button>`;
+    : `<button class="btn small${going ? " primary" : ""}" type="button" aria-pressed="${going}" data-act="going" data-id="${esc(x.id)}" data-owner="${esc(x.owner)}" data-end="${x.end}">${going ? L.planGoingOn : L.planGoing}</button>`;
   return `<article class="plan"><div class="when">${esc(fmtWhen(x.p))}</div><h3>${esc(x.p.title)}</h3>`
     + `<p>${esc(L.planOwner(owner) + place)}</p>`
     + `<div class="foot"><p>${esc(names.length ? L.planGoers(names.join(", ")) : L.planNoGoers)}</p>${action}</div></article>`;
@@ -154,9 +154,17 @@ function openPlanForm() {
     <input type="time" id="plTo">
     <label class="lbl" for="plPlace">${L.planPlaceLbl}</label>
     <input type="text" id="plPlace" maxlength="40" autocomplete="off" placeholder="${esc(L.planPlacePh)}">
-    <div class="hint">${L.planHint}</div>
-    <button class="btn primary wide" type="button" data-act="savePlan">${L.planSave}</button>`);
+    <div class="planfoot"><div class="hint">${L.planHint}</div><button class="btn primary wide" type="button" data-act="savePlan">${L.planSave}</button></div>`);
+  syncPlanChips();
 }
+/* The day and start chips show which values the form holds. */
+function syncPlanChips() {
+  if (state.sheet !== "plan") return;
+  const day = $("plDay").value, from = $("plFrom").value;
+  document.querySelectorAll("#sheet [data-td]").forEach(b => b.setAttribute("aria-pressed", String(day === dayAt(Number(b.dataset.td)))));
+  document.querySelectorAll("#sheet [data-tm]").forEach(b => b.setAttribute("aria-pressed", String(from === b.dataset.tm)));
+}
+document.addEventListener("input", e => { if (e.target.id === "plDay" || e.target.id === "plFrom") syncPlanChips(); });
 function savePlan() {
   const L = T[state.lang];
   const title = $("plTitle").value.trim().slice(0, 40);
@@ -217,10 +225,12 @@ function openOnboard() {
   const L = T[state.lang], d = state.draft;
   openSheet("onboard", `<h2>${L.obTitle}</h2><div class="sub">${L.obSub}</div>
     <label class="lbl" for="obName">${L.nameLbl}</label>
-    <input type="text" id="obName" maxlength="16" autocomplete="off" value="${esc(d.name)}">
+    <input type="text" id="obName" maxlength="16" autocomplete="off" placeholder="${esc(L.namePh)}" value="${esc(d.name)}">
     <label class="lbl">${L.colorLbl}</label>${colorPicks(d.color)}
-    <div class="row"><div><b>${d.spot ? L.spotSet : L.spotNone}</b></div>
-      <div class="rowbtns"><button class="btn small" type="button" data-act="gps">${L.gpsBtn}</button><button class="btn small" type="button" data-act="pickSpot">${L.spotPick}</button></div></div>
+    <label class="lbl">${L.spotLbl}</label>
+    <b class="spotstate${d.spot ? " set" : ""}">${d.spot ? "✓ " + L.spotSet : L.spotNone}</b>
+    <div class="spotbtns"><button class="btn" type="button" data-act="gps">${L.gpsBtn}</button><button class="btn" type="button" data-act="pickSpot">${L.spotPick}</button></div>
+    ${d.spot ? "" : `<div class="hint">${L.spotHint}</div>`}
     <button class="btn primary wide" type="button" data-act="create">${L.createBtn}</button>
     <div class="demo-tag">${L.privacy}</div>`);
 }
@@ -238,13 +248,13 @@ function openFriend(id) {
     ? `<div class="post-card"><div class="note">${safeMood(f.mood) ? `<span class="tag">${MOODS[f.mood]} ${L.moods[f.mood]}</span> ` : ""}${isFree(f) ? `<span class="tag free">${L.free}</span>` : ""}${f.note ? `<span style="display:block;margin-top:8px">${esc(f.note)}</span>` : ""}</div><div class="meta"><span>${L.ago(Math.max(1, Math.round((now() - f.noteAt) / 60000)))}</span><span>${L.noteLeft(left)}</span></div></div>`
     : "";
   const actions = isMutual(id)
-    ? `<div class="actions"><button class="btn primary" type="button" data-act="route" data-id="${esc(id)}">${state.route === id ? L.stopRoute : L.go}</button><button class="btn" type="button" data-act="meet" data-id="${esc(id)}">${L.meet}</button><button class="btn" type="button" data-act="remove" data-id="${esc(id)}">${L.remove}</button></div>`
-    : `<div class="actions" style="grid-template-columns:1fr"><button class="btn" type="button" data-act="remove" data-id="${esc(id)}">${L.remove}</button></div>`;
+    ? `<div class="actions"><button class="btn outline${state.route === id ? " on" : ""}" type="button" data-act="route" data-id="${esc(id)}">${state.route === id ? L.stopRoute : L.go}</button><button class="btn" type="button" data-act="meet" data-id="${esc(id)}">${L.meet}</button><button class="btn danger" type="button" data-act="remove" data-id="${esc(id)}">${L.remove}</button></div>`
+    : `<div class="actions" style="grid-template-columns:1fr"><button class="btn danger" type="button" data-act="remove" data-id="${esc(id)}">${L.remove}</button></div>`;
   const joined = joinedFree(id);
   const joinBtn = isMutual(id) && isFree(f)
     ? `<button class="btn primary wide" type="button" data-act="joinFree" data-id="${esc(id)}" aria-pressed="${joined}">${joined ? L.freeJoined : L.freeJoin}</button>`
     : "";
-  openSheet("friend",`<div class="head"><div class="av" style="background:${safeColor(f.color)}">${esc(initials(f.name))}</div><div><h2>${esc(f.name || L.unknown)}</h2><div class="sub">${esc(sub)}</div></div></div>${note}${joinBtn}${actions}`);
+  openSheet("friend",`<div class="head${isFree(f) ? " free" : ""}"><div class="av" style="background:${safeColor(f.color)}">${esc(initials(f.name))}</div><div><h2>${esc(f.name || L.unknown)}</h2><div class="sub">${esc(sub)}</div></div></div>${note}${joinBtn}${actions}`);
 }
 
 function openFriends() {
@@ -262,8 +272,8 @@ function openFriends() {
     <label class="lbl" for="codeIn">${L.addLbl}</label>
     <form class="send" id="addForm"><input type="text" id="codeIn" maxlength="6" autocomplete="off" autocapitalize="characters" placeholder="ABC123"><button class="btn primary" type="submit">${L.addBtn}</button></form>
     ${inc.length ? `<label class="lbl">${L.incoming}</label>${inc.map(id => row(id, L.incoming, `<button class="btn primary small" type="button" data-act="accept" data-id="${esc(id)}">${L.addBack}</button>`)).join("")}` : ""}
-    <label class="lbl">${L.friends}</label>
-    ${ids.length ? ids.map(id => row(id, isMutual(id) ? L.mutual : L.pending, `<button class="btn small" type="button" data-act="remove" data-id="${esc(id)}">${L.remove}</button>`)).join("") : `<p class="hint">${L.noFriends}</p>`}`);
+    <label class="lbl">${L.friendList}</label>
+    ${ids.length ? ids.map(id => row(id, isMutual(id) ? L.mutual : L.pending, `<button class="btn small danger" type="button" data-act="remove" data-id="${esc(id)}">${L.remove}</button>`)).join("") : `<p class="hint">${L.noFriends}</p>`}`);
 }
 
 function openNote() {
@@ -288,7 +298,7 @@ function openMe() {
     <label class="lbl" for="meName">${L.nameLbl}</label>
     <input type="text" id="meName" maxlength="16" autocomplete="off" value="${esc(m.name || "")}">
     <label class="lbl">${L.colorLbl}</label>${colorPicks(safeColor(m.color))}
-    <button class="btn wide" type="button" data-act="saveProfile">${L.save}</button>
+    <button class="btn primary wide" type="button" data-act="saveProfile">${L.save}</button>
     <div class="row"><div><b>${on ? L.shareOn : L.shareOff}</b><p>${on ? L.shareSubOn : L.shareSubOff}</p></div><button class="sw" type="button" role="switch" aria-checked="${on}" aria-label="${esc(L.shareOn)}" data-act="toggleShare"></button></div>
     <button class="btn wide" type="button" data-act="changeSpot">${L.changeSpot}</button>
     <label class="lbl">${L.yourCode}</label><div class="codebox">${esc(m.code || "")}</div>
@@ -300,11 +310,11 @@ function openPoints() {
   const L = T[state.lang], m = me();
   const log = m && Array.isArray(m.meets) ? m.meets.slice(-20).reverse() : [];
   openSheet("points", `<h2>${L.pointsTitle}</h2><div class="sub">${L.pointsSub}</div>
-    <div class="big" style="margin-top:12px">${pointsOf(m)}</div>
-    <ul class="rules">${L.rules.map(([a, b]) => `<li><span>${esc(a)}</span><b>${esc(b)}</b></li>`).join("")}</ul>
+    <div class="bigrow"><div class="big">${pointsOf(m)}</div><span class="unit">${L.pts}</span></div>
+    <ul class="rules">${L.rules.map(([a, b]) => `<li><span>${esc(a)}</span><b${b === "0" ? ' class="none"' : ""}>${esc(b)}</b></li>`).join("")}</ul>
     <div class="hint" style="margin-top:10px">${L.rulesNote}</div>
     <label class="lbl">${L.history}</label>
-    <div class="log">${log.map(x => `<div class="row"><div><b>${esc(nameOf(x.with))}</b><p>${new Date(x.at).toLocaleDateString(LOCALES[state.lang])}</p></div><b style="color:var(--accent)">+${MEET_POINTS}</b></div>`).join("")}</div>`);
+    <div class="log">${log.length ? log.map(x => `<div class="row"><div><b>${esc(nameOf(x.with))}</b><p>${new Date(x.at).toLocaleDateString(LOCALES[state.lang])}</p></div><b class="gain">+${MEET_POINTS}</b></div>`).join("") : `<p class="hint">${L.noMeets}</p>`}</div>`);
 }
 
 function setLang(l) {
@@ -334,8 +344,8 @@ document.addEventListener("click", e => {
   if (el.dataset.c) { state.filter = el.dataset.c; return renderAll(); }
   if (el.dataset.v) return setView(el.dataset.v);
   if (el.dataset.open) return openFriend(el.dataset.open);
-  if (el.dataset.tm) { $("plFrom").value = el.dataset.tm; return; }
-  if (el.dataset.td) { $("plDay").value = dayAt(Number(el.dataset.td)); return; }
+  if (el.dataset.tm) { $("plFrom").value = el.dataset.tm; return syncPlanChips(); }
+  if (el.dataset.td) { $("plDay").value = dayAt(Number(el.dataset.td)); return syncPlanChips(); }
   if (el.dataset.m) { document.querySelectorAll("#moodPick button").forEach(b => b.setAttribute("aria-pressed", String(b === el))); return; }
   if (el.dataset.color) { document.querySelectorAll("#sheet .pick").forEach(b => b.setAttribute("aria-pressed", String(b === el))); return; }
   if (el.classList.contains("pin")) return el.dataset.id === "me" ? openMe() : openFriend(el.dataset.id);
