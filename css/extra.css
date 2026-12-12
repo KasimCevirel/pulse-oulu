@@ -1,0 +1,28 @@
+/* Standalone web version: small additions to style.css. */
+.rowbtns { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+#gpsBtn { white-space: nowrap; }
+
+/* Views (map, list, plans) and the panel that shows the list or the plans. */
+.views{display:flex;gap:4px;padding:3px;border-radius:999px;background:var(--surface);box-shadow:0 2px 8px var(--shadow)}
+.views button{flex:1;min-width:0;height:30px;padding:0 6px;border-radius:999px;font-size:13px;font-weight:700;color:var(--muted);white-space:nowrap}
+.views button[aria-pressed="true"]{background:var(--fg);color:var(--surface)}
+.placebar{top:142px}
+.panel{position:absolute;top:0;left:0;right:0;bottom:0;z-index:4;overflow-y:auto;padding:0 12px calc(108px + env(safe-area-inset-bottom,0px));background:var(--land)}
+.panel h2{font-family:var(--f-display);font-weight:800;font-size:22px;margin:0;letter-spacing:-.01em}
+.panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0 12px}
+.panel-sec{font-size:12px;font-weight:700;color:var(--muted);letter-spacing:.06em;text-transform:uppercase;margin:6px 2px 8px}
+.lrow{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:12px;margin-bottom:8px;border-radius:16px;background:var(--surface);box-shadow:0 1px 4px var(--shadow)}
+button.lrow{cursor:pointer}
+.lrow .av{width:40px;height:40px;font-size:14px}
+.lrow .info{flex:1;min-width:0}
+.lrow b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lrow p{margin:2px 0 0;font-size:12px;color:var(--muted)}
+.lrow .tags{display:flex;gap:6px;align-items:center;flex:none}
+.plan{background:var(--surface);border-radius:18px;padding:14px;margin-bottom:10px;box-shadow:0 1px 4px var(--shadow)}
+.plan .when{font-size:12px;font-weight:700;color:var(--accent)}
+.plan h3{margin:4px 0 0;font-family:var(--f-display);font-size:18px;font-weight:800;letter-spacing:-.01em;overflow-wrap:anywhere}
+.plan>p{margin:4px 0 0;font-size:13px;color:var(--muted)}
+.plan .foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px}
+.plan .foot>p{margin:0;flex:1;min-width:0}
+.plan .btn.small{flex:none}
+input[type=date],input[type=time]{width:100%;border:1px solid var(--line);background:var(--surface-2);border-radius:14px;padding:10px 12px;font:inherit;font-size:16px;color:var(--fg);min-height:46px;margin-top:8px;-webkit-appearance:none;appearance:none}

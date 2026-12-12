@@ -1,0 +1,492 @@
+/* Pulse web: data layer. Firebase is reached only through Backend (js/backend.js); firebase/firestore.rules decides who may read what. */
+const $ = id => document.getElementById(id);
+const Z = 14, TILE = 256, X0 = 9348, Y0 = 4256, MAP_W = 1024, MAP_H = 2048, WORLD = Math.pow(2, Z) * TILE;
+const HOUR = 3600e3, NOTE_TTL = 24 * HOUR, FREE_TTL = 60 * 60e3, MEET_RANGE = 150, MEET_POINTS = 10;
+const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const GRID = 0.001;                       // about 110 m: a spot is never stored more precisely than this
+const RETRY_MS = 10e3, REFRESH_MS = 5 * 60e3;
+const NEED_SPOT = {fi: "Tapaaminen vaatii näkyvän sijainnin", tr: "Tapaşmak için konumun görünür olmalı", en: "Meeting needs your visible location"};
+
+/* Image pixels <-> longitude/latitude. Same Web Mercator tiles as img/oulu-map.jpg. */
+const lonToX = lon => (lon + 180) / 360 * WORLD - X0 * TILE;
+const latToY = lat => { const r = lat * Math.PI / 180; return (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * WORLD - Y0 * TILE; };
+const xToLon = x => (x + X0 * TILE) / WORLD * 360 - 180;
+const yToLat = y => Math.atan(Math.sinh(Math.PI - 2 * Math.PI * (y + Y0 * TILE) / WORLD)) * 180 / Math.PI;
+
+const now = () => Date.now();
+const dayKey = t => {   // the calendar day on this device, so a "same day" limit follows local midnight
+  const d = new Date(t);
+  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+};
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const safeColor = c => PALETTE.includes(c) ? c : PALETTE[1];
+const safeMood = m => Object.prototype.hasOwnProperty.call(MOODS, m) ? m : null;
+const initials = s => (String(s || "").trim().slice(0, 2).toUpperCase()) || "?";
+const setOp = (path, data) => ({op: "set", path, data});
+const delOp = path => ({op: "del", path});
+
+const state = {
+  lang: "fi",
+  myId: null,
+  profiles: {},       // id -> {name, color, code, updatedAt}; any signed-in visitor may read these
+  priv: {},           // id -> people/<id>; ours always, a friend's only while mutual (the rules decide)
+  invIn: {},          // id -> friend request from them to us
+  invOut: {},         // id -> friend request from us to them
+  people: {},         // id -> profile + private data merged; rebuilt by rebuildPeople()
+  pendingMe: null,    // own profile while a write is in flight (optimistic copy)
+  loaded: false, fixedUp: false, onboardShown: false, creating: false,
+  filter: "all", view: "map", route: null, sel: null, planArm: null,
+  placing: null,      // null | "share" | "spot" | "onboard"
+  draft: {name: "", color: PALETTE[1], spot: null},
+  sheet: null, wipeArmed: false
+};
+const live = {gotProfile: false, gotPriv: false};
+const watch = {};    // "p<id>": listener on a friend's private doc (or "wait"); "v<id>": listener on a profile
+let slowTimer = null, writeChain = Promise.resolve();
+
+/* Profile helpers. me() is the optimistic copy while a write runs. */
+const me = () => state.pendingMe || state.people[state.myId] || null;
+const isFree = p => !!p && typeof p.free === "number" && p.free > now();
+const hasFresh = p => !!p && (!!p.note || !!p.mood) && typeof p.noteAt === "number" && now() - p.noteAt < NOTE_TTL;
+const friendIds = m => (m && m.friends) ? Object.keys(m.friends) : [];
+const linkedTo = (p, id) => !!(p && p.friends && id in p.friends);
+const nameOf = id => (state.people[id] && state.people[id].name) || T[state.lang].unknown;
+const pointsOf = m => (m && Array.isArray(m.meets)) ? m.meets.length * MEET_POINTS : 0;
+function isMutual(id) {
+  const m = me(), o = state.people[id];
+  return !!(m && o && linkedTo(m, id) && linkedTo(o, state.myId));
+}
+function onMap(id) {
+  const o = state.people[id];
+  return !!o && o.sharing === true && !!o.spot && isMutual(id);
+}
+function incomingIds() {
+  const m = me();
+  if (!m) return [];
+  return Object.keys(state.invIn).filter(id => id !== state.myId && !linkedTo(m, id));
+}
+function distM(a, b) {
+  const R = 6371000, k = Math.PI / 180;
+  const la1 = yToLat(a.y) * k, la2 = yToLat(b.y) * k;
+  const dLa = la2 - la1, dLo = (xToLon(b.x) - xToLon(a.x)) * k;
+  const h = Math.sin(dLa / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLo / 2) ** 2;
+  return Math.round(2 * R * Math.asin(Math.min(1, Math.sqrt(h))) / 10) * 10;
+}
+const walkMin = m => Math.max(1, Math.round(m / 80));
+const fmtDist = m => {
+  if (m < 1000) return m + " m";
+  const v = (m / 1000).toFixed(1);
+  return (state.lang === "en" ? v : v.replace(".", ",")) + " km";
+};
+
+/* Start-up: sign in, then watch our own documents and friend requests. Friends are watched one by one. */
+async function boot() {
+  const L = T[state.lang];
+  gate(L.loading);
+  if (!Backend.configured()) return gate(L.noConfig);
+  slowTimer = setTimeout(() => { if (!state.loaded) gate(L.slow); }, 10000);
+  try { state.myId = await Backend.signIn(); }
+  catch (e) { return gate(authMessage(e)); }
+  startLive();
+  setInterval(() => { if (state.loaded) renderAll(); }, 20000);
+}
+function authMessage(e) {
+  const L = T[state.lang], code = e && e.code;
+  if (code === "auth/operation-not-allowed" || code === "auth/admin-restricted-operation") return L.authOff;
+  if (code === "auth/unauthorized-domain") return L.domain;
+  return L.noAuth;
+}
+function startLive() {
+  const id = state.myId;
+  Backend.watchDoc("profiles/" + id, s => onProfile(id, s), onSelfError);
+  Backend.watchDoc("people/" + id, s => onPriv(id, s), onSelfError);
+  Backend.watchQuery("invites", "to", id, rows => onInvites("in", rows), onSelfError);
+  Backend.watchQuery("invites", "from", id, rows => onInvites("out", rows), onSelfError);
+  setInterval(refreshPriv, REFRESH_MS);
+}
+function onSelfError(e) {
+  if (e && e.code === "permission-denied") gate(T[state.lang].rulesProblem);
+}
+
+function onProfile(id, s) {
+  if (s.exists) state.profiles[id] = s.data; else delete state.profiles[id];
+  if (id === state.myId && !s.fromCache) live.gotProfile = true;
+  rebuildPeople();
+  if (id === state.myId) checkLoaded();
+  renderAll();
+}
+function onPriv(id, s) {
+  if (s.exists) state.priv[id] = s.data; else delete state.priv[id];
+  if (id === state.myId) {
+    if (!s.fromCache) live.gotPriv = true;
+    ensureWatchers();
+  }
+  rebuildPeople();
+  if (id === state.myId) checkLoaded();
+  renderAll();
+}
+function onInvites(kind, rows) {
+  const map = {};
+  for (const r of rows) map[kind === "in" ? r.data.from : r.data.to] = r.data;
+  if (kind === "in") state.invIn = map; else state.invOut = map;
+  ensureWatchers();
+  renderAll();
+}
+function checkLoaded() {
+  if (!state.loaded && live.gotProfile && live.gotPriv) { state.loaded = true; clearTimeout(slowTimer); }
+  if (state.loaded) afterLoad();
+}
+function afterLoad() {
+  hideGate();
+  const m = state.people[state.myId];
+  if (!m) {
+    if (!state.onboardShown) { state.onboardShown = true; openOnboard(); }
+    return;
+  }
+  // Privacy fix-ups, once per visit: hidden means no spot and no note, and a note older than 24 h goes.
+  if (!state.fixedUp) {
+    state.fixedUp = true;
+    const fix = {};
+    if (!m.sharing && m.spot) fix.spot = null;
+    // Plans that have ended, and going marks that have run out, are removed.
+    if (Object.keys(livePlans(m.plans)).length !== Object.keys(m.plans || {}).length) fix.plans = livePlans(m.plans);
+    if (Object.keys(liveRsvp(m.rsvp)).length !== Object.keys(m.rsvp || {}).length) fix.rsvp = liveRsvp(m.rsvp);
+    if ((m.note || m.mood) && (!m.sharing || !hasFresh(m))) { fix.note = null; fix.mood = null; fix.noteAt = 0; }
+    if (Object.keys(fix).length) changeMe(d => Object.assign(d, fix));
+  }
+}
+
+/* One listener per profile we need, and one per friend's private document. A denied one is retried later. */
+function ensureWatchers() {
+  const m = me();
+  if (!m) return;
+  const want = new Set([...friendIds(m), ...Object.keys(state.invIn), ...Object.keys(state.invOut)]);
+  want.delete(state.myId);
+  for (const id of want) {
+    if (!watch["v" + id]) watch["v" + id] = Backend.watchDoc("profiles/" + id, s => onProfile(id, s), () => {});
+    if (linkedTo(m, id) && !watch["p" + id]) watchFriend(id);
+  }
+  for (const key of Object.keys(watch)) {
+    const id = key.slice(1);
+    if (want.has(id) && (key[0] === "v" || linkedTo(m, id))) continue;
+    stopWatch(key);
+    if (key[0] === "v") delete state.profiles[id]; else delete state.priv[id];
+  }
+  rebuildPeople();
+}
+function watchFriend(id) {
+  const key = "p" + id;
+  watch[key] = Backend.watchDoc("people/" + id, s => onPriv(id, s), () => {
+    // No longer mutual (or a hiccup): forget what we had and look again soon.
+    watch[key] = "wait";
+    delete state.priv[id];
+    rebuildPeople();
+    renderAll();
+    setTimeout(() => { if (watch[key] === "wait") { delete watch[key]; ensureWatchers(); renderAll(); } }, RETRY_MS);
+  });
+}
+function stopWatch(key) {
+  if (typeof watch[key] === "function") watch[key]();
+  delete watch[key];
+}
+function refreshPriv() {
+  for (const key of Object.keys(watch)) if (key[0] === "p" && typeof watch[key] === "function") stopWatch(key);
+  ensureWatchers();
+  renderAll();
+}
+function rebuildPeople() {
+  const next = {};
+  for (const id of new Set([...Object.keys(state.profiles), ...Object.keys(state.priv)])) {
+    next[id] = Object.assign({}, state.profiles[id] || {}, state.priv[id] || {});
+  }
+  if (state.profiles[state.myId]) {
+    next[state.myId] = Object.assign({sharing: false, spot: null, free: 0, mood: null, note: null, noteAt: 0, friends: {}, meets: [], plans: {}, rsvp: {}}, next[state.myId]);
+  } else {
+    delete next[state.myId];
+  }
+  state.people = next;
+}
+
+/* Writes. Each change saves our profile and our private document in one batch, one change at a time. */
+function commitMe(next, extra) {
+  const id = state.myId;
+  const profile = {name: next.name, color: next.color, code: next.code, updatedAt: next.updatedAt};
+  const priv = {
+    sharing: next.sharing === true, spot: next.spot || null, free: next.free || 0,
+    mood: next.mood || null, note: next.note || null, noteAt: next.noteAt || 0,
+    friends: next.friends || {}, meets: next.meets || [], plans: livePlans(next.plans), rsvp: liveRsvp(next.rsvp),
+    createdAt: next.createdAt || now(), updatedAt: next.updatedAt
+  };
+  const ops = [setOp("profiles/" + id, profile), setOp("people/" + id, priv)];
+  if (!state.profiles[id]) ops.push(setOp("codes/" + next.code, {uid: id}));   // the first save claims the friend code
+  return Backend.commit(ops.concat(extra || []))
+    .then(() => { state.profiles[id] = profile; state.priv[id] = priv; ensureWatchers(); })
+    .catch(onWriteError)
+    .finally(() => { if (state.pendingMe === next) state.pendingMe = null; rebuildPeople(); renderAll(); });
+}
+function queueWrite(next, extra) {
+  state.pendingMe = next;
+  renderAll();
+  writeChain = writeChain.then(() => commitMe(next, extra));
+}
+function changeMe(mutate, extra) {
+  const base = me();
+  if (!base) return;
+  const next = mutate(JSON.parse(JSON.stringify(base))) || null;
+  if (!next) return;
+  next.updatedAt = now();
+  queueWrite(next, extra);
+}
+function onWriteError(e) {
+  const L = T[state.lang];
+  toast(e && e.code === "resource-exhausted" ? L.slowDown : L.saveFail);
+}
+async function freeCode() {
+  for (let i = 0; i < 12; i++) {
+    let c = "";
+    for (let j = 0; j < 6; j++) c += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
+    if (!(await Backend.getDoc("codes/" + c))) return c;
+  }
+  throw new Error("no free code");
+}
+async function createProfile(name, color, spot) {
+  if (state.creating || state.pendingMe || state.profiles[state.myId]) return;
+  state.creating = true;
+  try {
+    const t = now(), code = await freeCode();
+    queueWrite({
+      name: String(name).trim().slice(0, 16), color: safeColor(color), code,
+      sharing: !!spot, spot: spot || null, free: 0, mood: null, note: null, noteAt: 0,
+      friends: {}, meets: [], plans: {}, rsvp: {}, createdAt: t, updatedAt: t
+    });
+    state.onboardShown = true;
+    closeSheet();
+  } catch (e) {
+    toast(T[state.lang].saveFail);
+  } finally {
+    state.creating = false;
+  }
+}
+function saveProfile(name, color) {
+  const n = String(name || "").trim().slice(0, 16), L = T[state.lang];
+  if (!n) return toast(L.nameNeeded);
+  changeMe(d => { d.name = n; d.color = safeColor(color); return d; });
+  toast(L.saved, true);
+}
+function toggleShare() {
+  const m = me(), L = T[state.lang];
+  if (!m) return openOnboard();
+  if (m.sharing) {
+    changeMe(d => { d.sharing = false; d.spot = null; d.free = 0; d.note = null; d.mood = null; d.noteAt = 0; return d; });
+    return toast(L.shareOffToast);
+  }
+  if (m.spot) {
+    changeMe(d => { d.sharing = true; return d; });
+    return toast(L.shareOnToast, true);
+  }
+  startPlacing("share");
+}
+function toggleFree() {
+  const m = me(), L = T[state.lang];
+  if (!m) return openOnboard();
+  if (isFree(m)) { changeMe(d => { d.free = 0; return d; }); return toast(L.freeOffToast); }
+  if (!m.sharing || !m.spot) return toast(L.freeNeedSpot);
+  changeMe(d => { d.free = now() + FREE_TTL; return d; });
+  toast(L.freeToast, true);
+}
+function publishNote(text, mood) {
+  const L = T[state.lang], m = me();
+  if (!m || !m.sharing) return toast(L.needShare);      // a hidden location shows no note
+  const clean = String(text || "").trim().slice(0, 80) || null, mk = safeMood(mood);
+  if (!clean && !mk) return;
+  changeMe(d => { d.note = clean; d.mood = mk; d.noteAt = now(); return d; });
+  toast(L.posted, true);
+}
+function clearNote() {
+  changeMe(d => { d.note = null; d.mood = null; d.noteAt = 0; return d; });
+}
+
+/* Plans: a day, a start and an optional end, shown to mutual friends only. A plan sits in its owner's private document,
+   so only the owner and mutual friends can read it. Going is stored in the joiner's own document, as
+   rsvp: plan id -> {owner, end}, so nobody writes into someone else's document. Ended plans and expired marks are dropped. */
+const PLAN_LIMIT = 30, PLAN_HOURS = 3;   // a plan without an end time lasts PLAN_HOURS from its start
+const planEnd = p => {
+  if (!p || !p.day || !p.from) return 0;
+  const t = new Date(p.day + "T" + (p.to || p.from)).getTime();
+  return isNaN(t) ? 0 : (p.to ? t : t + PLAN_HOURS * HOUR);
+};
+const livePlans = plans => {
+  const out = {};
+  for (const id of Object.keys(plans || {})) if (planEnd(plans[id]) > now()) out[id] = plans[id];
+  return out;
+};
+const liveRsvp = rsvp => {
+  const out = {};
+  for (const id of Object.keys(rsvp || {})) if (rsvp[id] && rsvp[id].end > now()) out[id] = rsvp[id];
+  return out;
+};
+function addPlan(p) {
+  const m = me();
+  if (!m || Object.keys(livePlans(m.plans)).length >= PLAN_LIMIT) return null;
+  const id = "p" + now().toString(36) + Math.random().toString(36).slice(2, 7);
+  changeMe(d => { d.plans = Object.assign({}, d.plans, {[id]: Object.assign({}, p, {at: now()})}); return d; });
+  return id;
+}
+function removePlan(id) {
+  changeMe(d => { if (d.plans) delete d.plans[id]; return d; });
+}
+function toggleGoing(id, owner, end) {
+  const m = me();
+  if (!m) return;
+  const mark = m.rsvp && m.rsvp[id];
+  const on = !!mark && mark.owner === owner;
+  changeMe(d => {
+    const rsvp = Object.assign({}, d.rsvp);
+    if (on) delete rsvp[id]; else rsvp[id] = {owner, end};
+    d.rsvp = rsvp;
+    return d;
+  });
+}
+/* Plans we may see: our own and those of mutual friends. Ended plans are left out. */
+function planList() {
+  const m = me(), out = [];
+  if (!m) return out;
+  for (const owner of [state.myId, ...friendIds(m).filter(id => isMutual(id))]) {
+    const src = owner === state.myId ? m : state.people[owner];
+    const plans = livePlans(src && src.plans);
+    for (const id of Object.keys(plans)) {
+      out.push({id, owner, mine: owner === state.myId, p: plans[id], end: planEnd(plans[id]), going: goingIds(id, owner)});
+    }
+  }
+  return out.sort((a, b) => (a.p.day + "T" + a.p.from).localeCompare(b.p.day + "T" + b.p.from));
+}
+/* Who is going, among the people we can read: ourselves and our mutual friends. */
+function goingIds(id, owner) {
+  const m = me(), ids = [];
+  const mine = m && m.rsvp && m.rsvp[id];
+  if (owner !== state.myId && mine && mine.owner === owner) ids.push(state.myId);
+  for (const f of friendIds(m).filter(x => isMutual(x))) {
+    const o = state.people[f], mark = o && o.rsvp && o.rsvp[id];
+    if (f !== owner && mark && mark.owner === owner) ids.push(f);
+  }
+  return ids;
+}
+
+/* Friends. A request is a document from the person who adds to the person who is added.
+   Once each side lists the other, the rules let them read each other's private data. */
+function befriend(id) {
+  const asked = state.invIn[id];      // they added us first, so accepting completes the pair
+  // A request that is already waiting is not written again: the rules allow creating an invite, not rewriting it.
+  const extra = asked
+    ? [delOp("invites/" + id + "_" + state.myId)]
+    : state.invOut[id] ? [] : [setOp("invites/" + state.myId + "_" + id, {from: state.myId, to: id, createdAt: now()})];
+  changeMe(d => { d.friends = Object.assign({}, d.friends, {[id]: now()}); return d; }, extra);
+}
+function removeFriend(id) {
+  const extra = [];
+  if (state.invOut[id]) extra.push(delOp("invites/" + state.myId + "_" + id));
+  if (state.invIn[id]) extra.push(delOp("invites/" + id + "_" + state.myId));
+  changeMe(d => { if (d.friends) delete d.friends[id]; return d; }, extra);
+}
+async function addByCode(raw) {
+  const L = T[state.lang], m = me();
+  const code = String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!m || !code) return;
+  if (code === m.code) return toast(L.selfCode);
+  let found = null;
+  try { found = await Backend.getDoc("codes/" + code); } catch (e) { return toast(L.saveFail); }
+  if (!found || found.uid === state.myId) return toast(L.notFound);
+  const id = found.uid;
+  if (isMutual(id)) return toast(L.already);   // a one-sided request can be sent again, e.g. after they removed us
+  if (!state.profiles[id]) {
+    try {
+      const p = await Backend.getDoc("profiles/" + id);
+      if (p) { state.profiles[id] = p; rebuildPeople(); }
+    } catch (e) { /* the name shows up when the profile listener starts */ }
+  }
+  const mutualNow = !!state.invIn[id];
+  befriend(id);
+  toast(mutualNow ? L.nowMutual(nameOf(id)) : L.sent(nameOf(id)), true);
+}
+function logMeet(id) {
+  const L = T[state.lang], m = me(), o = state.people[id];
+  if (!m || !o) return;
+  if (!isMutual(id)) return toast(L.meetNeedMutual);
+  if (!m.sharing || !m.spot || !o.spot) return toast(NEED_SPOT[state.lang]);
+  if (distM(m.spot, o.spot) > MEET_RANGE) return toast(L.meetFar);
+  const today = dayKey(now());
+  if ((m.meets || []).some(x => x.with === id && dayKey(x.at) === today)) return toast(L.meetToday);
+  changeMe(d => { d.meets = (d.meets || []).slice(-199).concat([{with: id, at: now()}]); return d; });
+  toast(L.meetDone(nameOf(id), MEET_POINTS), true);
+}
+
+/* Location. A spot is a grid point of about 110 m, whether it came from GPS or from a tap. */
+function startPlacing(mode) {
+  state.placing = mode;
+  state.view = "map";   // placing needs the map
+  closeSheet();
+  renderAll();
+}
+function cancelPlacing() {
+  const was = state.placing;
+  state.placing = null;
+  renderAll();
+  if (was === "onboard") openOnboard();
+}
+function snapSpot(x, y) {
+  const lon = Math.round(xToLon(x) / GRID) * GRID, lat = Math.round(yToLat(y) / GRID) * GRID;
+  return {x: lonToX(lon), y: latToY(lat)};
+}
+function spotFromLatLon(lat, lon) {
+  const x = lonToX(lon), y = latToY(lat);
+  if (!(x >= 0 && x <= MAP_W && y >= 0 && y <= MAP_H)) return null;
+  return snapSpot(x, y);
+}
+function placeSpot(x, y) {
+  const mode = state.placing;
+  if (!mode) return;
+  applySpot(mode, snapSpot(x, y));
+}
+function applySpot(mode, spot) {
+  const L = T[state.lang];
+  state.placing = null;
+  if (mode === "onboard") { state.draft.spot = spot; return openOnboard(); }
+  changeMe(d => { d.spot = spot; d.sharing = true; return d; });
+  toast(L.shareOnToast, true);
+  renderAll();
+}
+function useGps(mode) {
+  const L = T[state.lang];
+  if (!mode) return;
+  if (!navigator.geolocation) return toast(L.gpsNo);
+  toast(L.gpsWait, true);
+  navigator.geolocation.getCurrentPosition(
+    p => {
+      const spot = spotFromLatLon(p.coords.latitude, p.coords.longitude);
+      if (!spot) return toast(L.gpsOutside);
+      applySpot(mode, spot);
+    },
+    e => toast(e && e.code === 1 ? L.gpsDenied : L.gpsFail),
+    {enableHighAccuracy: true, timeout: 15000, maximumAge: 60000}
+  );
+}
+
+function wipeMe() {
+  const L = T[state.lang], id = state.myId, prof = state.profiles[id];
+  if (!prof) return;
+  const extra = [delOp("profiles/" + id), delOp("people/" + id), delOp("codes/" + prof.code)];
+  for (const k of Object.keys(state.invOut)) extra.push(delOp("invites/" + id + "_" + k));
+  for (const k of Object.keys(state.invIn)) extra.push(delOp("invites/" + k + "_" + id));
+  writeChain = writeChain.then(() => Backend.commit(extra)
+    .then(() => {
+      delete state.profiles[id]; delete state.priv[id];
+      state.pendingMe = null; state.fixedUp = false; state.wipeArmed = false;
+      state.view = "map"; state.planArm = null;
+      state.draft = {name: "", color: PALETTE[1], spot: null};
+      state.onboardShown = true;
+      rebuildPeople();
+      closeSheet(); toast(L.wiped, true); openOnboard();
+    })
+    .catch(onWriteError)
+    .finally(renderAll));
+}
