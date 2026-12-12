@@ -2,6 +2,9 @@
 .rowbtns { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 #gpsBtn { white-space: nowrap; }
 
+/* The base map is drawn by MapLibre into #mlmap, which fills the map area. Pins and the route line lie above it (js/map.js). */
+#mlmap{position:absolute;inset:0}
+
 /* Views (map, list, plans) and the panel that shows the list or the plans. */
 .views{display:flex;gap:4px;padding:3px;border-radius:999px;background:var(--surface);box-shadow:0 2px 8px var(--shadow)}
 .views button{flex:1;min-width:0;height:30px;padding:0 6px;border-radius:999px;font-size:13px;font-weight:700;color:var(--muted);white-space:nowrap}

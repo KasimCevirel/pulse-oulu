@@ -1,17 +1,22 @@
 /* Pulse web: data layer. Firebase is reached only through Backend (js/backend.js); firebase/firestore.rules decides who may read what. */
 const $ = id => document.getElementById(id);
-const Z = 14, TILE = 256, X0 = 9348, Y0 = 4256, MAP_W = 1024, MAP_H = 2048, WORLD = Math.pow(2, Z) * TILE;
+const Z = 14, TILE = 256, X0 = 9348, Y0 = 4256, WORLD = Math.pow(2, Z) * TILE;
 const HOUR = 3600e3, NOTE_TTL = 24 * HOUR, FREE_TTL = 60 * 60e3, MEET_RANGE = 150, MEET_POINTS = 10;
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const GRID = 0.001;                       // about 110 m: a spot is never stored more precisely than this
 const RETRY_MS = 10e3, REFRESH_MS = 5 * 60e3;
 const NEED_SPOT = {fi: "Tapaaminen vaatii näkyvän sijainnin", tr: "Tapaşmak için konumun görünür olmalı", en: "Meeting needs your visible location"};
 
-/* Image pixels <-> longitude/latitude. Same Web Mercator tiles as img/oulu-map.jpg. */
+/* World pixels <-> longitude/latitude: Web Mercator at zoom 14 (256 px tiles), origin X0, Y0. */
 const lonToX = lon => (lon + 180) / 360 * WORLD - X0 * TILE;
 const latToY = lat => { const r = lat * Math.PI / 180; return (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * WORLD - Y0 * TILE; };
 const xToLon = x => (x + X0 * TILE) / WORLD * 360 - 180;
 const yToLat = y => Math.atan(Math.sinh(Math.PI - 2 * Math.PI * (y + Y0 * TILE) / WORLD)) * 180 / Math.PI;
+
+/* The live map (MapLibre, OpenFreeMap tiles) uses these same world pixels. Spots may only be placed within AREA_M of the
+   centre. Stored spots keep these coordinates, so nothing already saved moves. */
+const CENTRE = {x: lonToX(25.4685), y: latToY(65.014)};
+const AREA_M = 20000;
 
 const now = () => Date.now();
 const dayKey = t => {   // the calendar day on this device, so a "same day" limit follows local midnight
@@ -96,16 +101,27 @@ function authMessage(e) {
   if (code === "auth/unauthorized-domain") return L.domain;
   return L.noAuth;
 }
+/* Our own four listeners. If one fails, for example because the rules refused it, it is started again after RETRY_MS,
+   and the notice stays up until all four work. */
+const selfDown = new Set();
 function startLive() {
   const id = state.myId;
-  Backend.watchDoc("profiles/" + id, s => onProfile(id, s), onSelfError);
-  Backend.watchDoc("people/" + id, s => onPriv(id, s), onSelfError);
-  Backend.watchQuery("invites", "to", id, rows => onInvites("in", rows), onSelfError);
-  Backend.watchQuery("invites", "from", id, rows => onInvites("out", rows), onSelfError);
+  watchSelf("profile", fail => Backend.watchDoc("profiles/" + id, s => { onProfile(id, s); selfOk("profile"); }, fail));
+  watchSelf("priv", fail => Backend.watchDoc("people/" + id, s => { onPriv(id, s); selfOk("priv"); }, fail));
+  watchSelf("invIn", fail => Backend.watchQuery("invites", "to", id, rows => { onInvites("in", rows); selfOk("invIn"); }, fail));
+  watchSelf("invOut", fail => Backend.watchQuery("invites", "from", id, rows => { onInvites("out", rows); selfOk("invOut"); }, fail));
   setInterval(refreshPriv, REFRESH_MS);
 }
-function onSelfError(e) {
-  if (e && e.code === "permission-denied") gate(T[state.lang].rulesProblem);
+function watchSelf(key, start) {
+  start(e => {
+    selfDown.add(key);
+    if (e && e.code === "permission-denied") gate(T[state.lang].rulesProblem);
+    setTimeout(() => watchSelf(key, start), RETRY_MS);
+  });
+}
+function selfOk(key) {
+  if (!selfDown.delete(key)) return;      // this listener was not failing
+  if (!selfDown.size && state.loaded) hideGate();
 }
 
 function onProfile(id, s) {
@@ -437,15 +453,17 @@ function snapSpot(x, y) {
   const lon = Math.round(xToLon(x) / GRID) * GRID, lat = Math.round(yToLat(y) / GRID) * GRID;
   return {x: lonToX(lon), y: latToY(lat)};
 }
+function inArea(p) { return distM(CENTRE, p) <= AREA_M; }
 function spotFromLatLon(lat, lon) {
-  const x = lonToX(lon), y = latToY(lat);
-  if (!(x >= 0 && x <= MAP_W && y >= 0 && y <= MAP_H)) return null;
-  return snapSpot(x, y);
+  const spot = snapSpot(lonToX(lon), latToY(lat));
+  return inArea(spot) ? spot : null;
 }
 function placeSpot(x, y) {
   const mode = state.placing;
   if (!mode) return;
-  applySpot(mode, snapSpot(x, y));
+  const spot = snapSpot(x, y);
+  if (!inArea(spot)) return toast(T[state.lang].farArea);
+  applySpot(mode, spot);
 }
 function applySpot(mode, spot) {
   const L = T[state.lang];

@@ -1,6 +1,16 @@
 /* Pulse web: map view, pins, gestures, route line and spot placing. */
 const mapEl = $("map");
-const V = {cx: lonToX(25.4685), cy: latToY(65.014), s: 1, vw: 390, vh: 760};
+const V = {cx: CENTRE.x, cy: CENTRE.y, s: 1, vw: 390, vh: 760};
+/* V is the view: its centre (world px) and scale. The live map (MapLibre, OpenFreeMap tiles) follows V in renderMap(), and the
+   pins and route line, which are drawn on top, stay in place. MapLibre zoom = 13 + log2(V.s), so at V.s = 1 one screen px is
+   about 4 m, as before. */
+const S_MIN = Math.pow(2, 8 - 13), S_MAX = Math.pow(2, 17 - 13);   // zoom 8 (the whole 20 km area) to zoom 17
+const VIEW_R = 5000;                                                // the view centre stays within about 20 km of the centre
+const MAP_STYLES = {light: "https://tiles.openfreemap.org/styles/positron", dark: "https://tiles.openfreemap.org/styles/dark"};
+const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+let liveMap = null, styleKey = "";
+const isDark = () => { const t = document.documentElement.dataset.theme; return t === "dark" || (t !== "light" && darkQuery.matches); };
+const cameraOf = () => ({center: [xToLon(V.cx), yToLat(V.cy)], zoom: 13 + Math.log2(V.s)});
 const toScreen = (x, y) => ({x: V.vw / 2 + (x - V.cx) * V.s, y: V.vh / 2 + (y - V.cy) * V.s});
 
 /* Friends who are mutual, sharing and placed, after the chosen filter. */
@@ -32,7 +42,7 @@ function mePinHTML(m) {
 
 function renderMap() {
   V.vw = mapEl.clientWidth; V.vh = mapEl.clientHeight;
-  $("world").style.transform = `translate(${V.vw / 2 - V.cx * V.s}px, ${V.vh / 2 - V.cy * V.s}px) scale(${V.s})`;
+  if (liveMap) liveMap.jumpTo(cameraOf());
   const m = me();
   let html = visibleIds().map(pinHTML).join("");
   if (m && m.sharing && m.spot) html += mePinHTML(m);
@@ -51,9 +61,9 @@ function drawRoute(m) {
 /* Gestures: drag, pinch and wheel zoom. */
 const ptrs = new Map();
 let drag = null, pinchD = 0, gestureMoved = false, suppressUntil = 0;
-function clampView() { V.cx = Math.min(MAP_W, Math.max(0, V.cx)); V.cy = Math.min(MAP_H, Math.max(0, V.cy)); }
+function clampView() { V.cx = Math.min(CENTRE.x + VIEW_R, Math.max(CENTRE.x - VIEW_R, V.cx)); V.cy = Math.min(CENTRE.y + VIEW_R, Math.max(CENTRE.y - VIEW_R, V.cy)); }
 function zoomAt(factor, sx, sy) {
-  const ns = Math.min(2, Math.max(0.5, V.s * factor));
+  const ns = Math.min(S_MAX, Math.max(S_MIN, V.s * factor));
   const ix = V.cx + (sx - V.vw / 2) / V.s, iy = V.cy + (sy - V.vh / 2) / V.s;
   V.s = ns;
   V.cx = ix - (sx - V.vw / 2) / ns;
@@ -109,5 +119,26 @@ mapEl.addEventListener("click", e => {
   if (!state.placing || performance.now() < suppressUntil || e.target.closest(".pin,.zoom,.attr")) return;
   const p = localPt(e);
   const x = V.cx + (p.x - V.vw / 2) / V.s, y = V.cy + (p.y - V.vh / 2) / V.s;
-  placeSpot(Math.min(MAP_W, Math.max(0, x)), Math.min(MAP_H, Math.max(0, y)));
+  placeSpot(x, y);
 });
+
+/* Starts the live map. Without the library or WebGL the pins, lists and placing still work, just without a base map. */
+function startMap() {
+  if (!window.maplibregl) return;
+  styleKey = isDark() ? "dark" : "light";
+  try {
+    liveMap = new maplibregl.Map({container: "mlmap", style: MAP_STYLES[styleKey], ...cameraOf(), minZoom: 8, maxZoom: 17,
+      interactive: false, attributionControl: false, renderWorldCopies: false, fadeDuration: 0});
+  } catch (e) { liveMap = null; return; }
+  if (darkQuery.addEventListener) darkQuery.addEventListener("change", applyMapStyle);
+  else darkQuery.addListener(applyMapStyle);
+  new MutationObserver(applyMapStyle).observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
+}
+/* Switches between the light and the dark base map when the theme changes. */
+function applyMapStyle() {
+  const key = isDark() ? "dark" : "light";
+  if (!liveMap || key === styleKey) return;
+  styleKey = key;
+  liveMap.setStyle(MAP_STYLES[key]);
+}
+startMap();

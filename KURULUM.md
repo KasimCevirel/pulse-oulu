@@ -27,8 +27,10 @@ Bu klasör (`web-standalone`) GitHub Pages'e yüklenecek siteyi içerir. Kuralla
 
 ## Bilinen sınırlar
 
-- Test sürümüdür. Kurallar ve akışlar gerçek Firebase projesinde iki anonim kullanıcıyla denendi (giriş, arkadaşlık, konum ve not gizliliği, silme).
-- Liste ve suunnitelmalar yerel test ortamında denendi; gerçek Firebase projesinde henüz denenmedi.
+- Test sürümüdür. Kurallar ve akışlar gerçek Firebase projesinde iki anonim test kullanıcısıyla denendi (giriş, arkadaş isteği ve kabulü, plan oluşturma, Tulen ile katılma, plan silme, profil silme).
+- Suunnitelmat gerçek Firebase projesinde test kullanıcılarıyla denendi. Lista görünümü yalnızca yerel test ortamında denendi.
 - Katılanlar listesinde yalnızca sizin karşılıklı arkadaşlarınız görünür. Plan saatleri telefonun saat diliminde yorumlanır.
-- Konum yaklaşık 100 m'ye yuvarlanır. Harita yalnızca Oulu merkezini gösterir.
+- Konum yaklaşık 100 m'ye yuvarlanır. Konum yalnızca Oulu merkezinden 20 km içindeki noktalardan seçilebilir.
+- Harita [OpenFreeMap](https://openfreemap.org) karolarıyla canlı çizilir. Ziyaretçinin tarayıcısı karoları doğrudan OpenFreeMap'ten ister; bu yüzden IP adresi ve baktığı alan OpenFreeMap'e gider. Uygulama bunları kendi veritabanına yazmaz. OpenFreeMap'in sunucu günlüğü politikası ayrıca kontrol edilmelidir. Harita kitaplığı MapLibre GL, unpkg.com'dan yüklenir.
 - Profil tarayıcıya bağlıdır. Tarayıcı verisi silinirse profil kaybolur.
+- Ekranda "Tietokannan säännöt estävät lukemisen." uyarısı görünürse Firestore kurallarının yayımlandığını kontrol et. Uygulama yaklaşık 10 saniyede bir yeniden dener; kurallar yayımlandıktan sonra uyarı kendiliğinden kaybolur. Kaybolmazsa sayfayı yenile.
