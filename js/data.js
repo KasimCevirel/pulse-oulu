@@ -5,7 +5,7 @@ const HOUR = 3600e3, NOTE_TTL = 24 * HOUR, FREE_TTL = 60 * 60e3, MEET_RANGE = 15
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const GRID = 0.001;                       // about 110 m: a spot is never stored more precisely than this
 const RETRY_MS = 10e3, REFRESH_MS = 5 * 60e3;
-const NEED_SPOT = {fi: "Tapaaminen vaatii näkyvän sijainnin", tr: "Tapaşmak için konumun görünür olmalı", en: "Meeting needs your visible location"};
+const NEED_SPOT = {fi: "Tapaaminen vaatii näkyvän sijainnin", tr: "Buluşmak için konumun görünür olmalı", en: "Meeting needs your visible location"};
 
 /* World pixels <-> longitude/latitude: Web Mercator at zoom 14 (256 px tiles), origin X0, Y0. */
 const lonToX = lon => (lon + 180) / 360 * WORLD - X0 * TILE;
@@ -43,7 +43,11 @@ const state = {
   filter: "all", view: "map", route: null, sel: null, planArm: null,
   placing: null,      // null | "share" | "spot" | "onboard"
   draft: {name: "", color: PALETTE[1], spot: null},
-  sheet: null, wipeArmed: false
+  sheet: null, wipeArmed: false,
+  inbox: {},          // messages to us: id -> {from, to, text, at}; see the messages section below
+  groups: {},         // our friend groups: friend id -> group name (groups/<uid>)
+  planDocs: {},       // plan key -> {owner, going} (plans/<key>)
+  others: {}          // profiles of people who are not our friends but are going to a plan we can see
 };
 const live = {gotProfile: false, gotPriv: false};
 const watch = {};    // "p<id>": listener on a friend's private doc (or "wait"); "v<id>": listener on a profile
@@ -55,7 +59,7 @@ const isFree = p => !!p && typeof p.free === "number" && p.free > now();
 const hasFresh = p => !!p && (!!p.note || !!p.mood) && typeof p.noteAt === "number" && now() - p.noteAt < NOTE_TTL;
 const friendIds = m => (m && m.friends) ? Object.keys(m.friends) : [];
 const linkedTo = (p, id) => !!(p && p.friends && id in p.friends);
-const nameOf = id => (state.people[id] && state.people[id].name) || T[state.lang].unknown;
+const nameOf = id => (state.people[id] && state.people[id].name) || (state.others[id] && state.others[id].name) || T[state.lang].unknown;
 const pointsOf = m => (m && Array.isArray(m.meets)) ? m.meets.length * MEET_POINTS : 0;
 function isMutual(id) {
   const m = me(), o = state.people[id];
@@ -110,6 +114,8 @@ function startLive() {
   watchSelf("priv", fail => Backend.watchDoc("people/" + id, s => { onPriv(id, s); selfOk("priv"); }, fail));
   watchSelf("invIn", fail => Backend.watchQuery("invites", "to", id, rows => { onInvites("in", rows); selfOk("invIn"); }, fail));
   watchSelf("invOut", fail => Backend.watchQuery("invites", "from", id, rows => { onInvites("out", rows); selfOk("invOut"); }, fail));
+  listenInbox();
+  listenGroups();
   setInterval(refreshPriv, REFRESH_MS);
 }
 function watchSelf(key, start) {
@@ -138,6 +144,7 @@ function onPriv(id, s) {
     ensureWatchers();
   }
   rebuildPeople();
+  ensurePlanWatchers();   // a friend's document can name plans we now need to watch
   if (id === state.myId) checkLoaded();
   renderAll();
 }
@@ -189,6 +196,7 @@ function ensureWatchers() {
     if (key[0] === "v") delete state.profiles[id]; else delete state.priv[id];
   }
   rebuildPeople();
+  ensurePlanWatchers();
 }
 function watchFriend(id) {
   const key = "p" + id;
@@ -345,23 +353,28 @@ function addPlan(p) {
   const m = me();
   if (!m || Object.keys(livePlans(m.plans)).length >= PLAN_LIMIT) return null;
   const id = "p" + now().toString(36) + Math.random().toString(36).slice(2, 7);
-  changeMe(d => { d.plans = Object.assign({}, d.plans, {[id]: Object.assign({}, p, {at: now()})}); return d; });
+  changeMe(d => { d.plans = Object.assign({}, d.plans, {[id]: Object.assign({}, p, {at: now()})}); return d; }, [setOp("plans/" + planKeyOf(state.myId, id), {owner: state.myId, going: {}})]);
   return id;
 }
 function removePlan(id) {
-  changeMe(d => { if (d.plans) delete d.plans[id]; return d; });
+  changeMe(d => { if (d.plans) delete d.plans[id]; return d; }, [delOp("plans/" + planKeyOf(state.myId, id))]);
 }
 function toggleGoing(id, owner, end) {
-  const m = me();
+  const m = me(), L = T[state.lang];
   if (!m) return;
+  const key = planKeyOf(owner, id), doc = state.planDocs[key];
+  if (!doc) return toast(L.saveFail);   // the plan's record has not arrived yet
   const mark = m.rsvp && m.rsvp[id];
   const on = !!mark && mark.owner === owner;
+  // Our entry in the plan's record and our own mark are written in one batch, so they always agree.
+  const going = Object.assign({}, doc.going || {});
+  if (on) delete going[state.myId]; else going[state.myId] = {end};
   changeMe(d => {
     const rsvp = Object.assign({}, d.rsvp);
     if (on) delete rsvp[id]; else rsvp[id] = {owner, end};
     d.rsvp = rsvp;
     return d;
-  });
+  }, [setOp("plans/" + key, {owner, going})]);
 }
 /* Plans we may see: our own and those of mutual friends. Ended plans are left out. */
 function planList() {
@@ -376,16 +389,85 @@ function planList() {
   }
   return out.sort((a, b) => (a.p.day + "T" + a.p.from).localeCompare(b.p.day + "T" + b.p.from));
 }
-/* Who is going, among the people we can read: ourselves and our mutual friends. */
+/* Who is going, from the plan's own record plans/<key>. Anyone who can see the plan can see who is going, so people who
+   are not our friends can be listed too; their name comes from their profile (see ensureOthers). */
 function goingIds(id, owner) {
-  const m = me(), ids = [];
-  const mine = m && m.rsvp && m.rsvp[id];
-  if (owner !== state.myId && mine && mine.owner === owner) ids.push(state.myId);
-  for (const f of friendIds(m).filter(x => isMutual(x))) {
-    const o = state.people[f], mark = o && o.rsvp && o.rsvp[id];
-    if (f !== owner && mark && mark.owner === owner) ids.push(f);
-  }
+  const doc = state.planDocs[planKeyOf(owner, id)], going = (doc && doc.going) || {};
+  const ids = Object.keys(going).filter(uid => uid !== owner && going[uid] && going[uid].end > now());
+  ensureOthers(ids);
   return ids;
+}
+const planKeyOf = (owner, id) => owner + "_" + id;
+const planWatch = {};    // plan key -> unsubscribe; null while it starts; absent while not watched
+const othersAsked = new Set();
+/* Listeners on the plans we can see: our own and our mutual friends'. A plan that is no longer listed is let go. */
+function ensurePlanWatchers() {
+  const m = me();
+  if (!m) return;
+  const want = new Map();   // plan key -> owner
+  for (const owner of [state.myId, ...friendIds(m).filter(id => isMutual(id))]) {
+    const src = owner === state.myId ? m : state.people[owner];
+    for (const pid of Object.keys((src && src.plans) || {})) want.set(planKeyOf(owner, pid), owner);
+  }
+  for (const [key, owner] of want) if (planWatch[key] === undefined) watchPlan(key, owner);
+  for (const key of Object.keys(planWatch)) {
+    if (want.has(key)) continue;
+    if (typeof planWatch[key] === "function") planWatch[key]();
+    delete planWatch[key];
+    delete state.planDocs[key];
+  }
+}
+function watchPlan(key, owner) {
+  planWatch[key] = null;   // starting
+  const off = Backend.watchDoc("plans/" + key, s => {
+    if (s.exists) state.planDocs[key] = s.data;
+    else {
+      delete state.planDocs[key];
+      if (owner === state.myId) setPlanRecord(key);   // a plan from before records existed gets its empty record once
+    }
+    renderAll();
+  }, () => {
+    // Refused or lost, for example because the rules are not published yet: try again later.
+    delete planWatch[key];
+    delete state.planDocs[key];
+    setTimeout(ensurePlanWatchers, RETRY_MS);
+  });
+  if (planWatch[key] === null) planWatch[key] = off;
+}
+function setPlanRecord(key) {
+  writeChain = writeChain.then(() => Backend.commit([setOp("plans/" + key, {owner: state.myId, going: {}})]).catch(() => {}));
+}
+/* Profiles of people who are not in our friend list but are going to a plan we can see. A signed-in visitor may read them. */
+function ensureOthers(ids) {
+  for (const uid of ids) {
+    if (uid === state.myId || state.people[uid] || state.others[uid] || othersAsked.has(uid)) continue;
+    othersAsked.add(uid);
+    Backend.getDoc("profiles/" + uid).then(p => { if (p) { state.others[uid] = p; renderAll(); } }).catch(() => {});
+  }
+}
+/* Friend groups: our own list in groups/<uid>, which only we can read. It maps a friend's id to a group name. */
+function listenGroups() {
+  Backend.watchDoc("groups/" + state.myId, s => {
+    state.groups = (s.exists && s.data && s.data.of) || {};
+    renderAll();
+  }, () => setTimeout(listenGroups, RETRY_MS));
+}
+const groupOf = id => (state.groups && state.groups[id]) || null;
+function groupNames() {
+  const m = me();
+  if (!m) return [];
+  return [...new Set(friendIds(m).map(groupOf).filter(Boolean))].sort((a, b) => a.localeCompare(b, LOCALES[state.lang]));
+}
+function setGroup(id, name) {
+  const L = T[state.lang], clean = String(name || "").trim().slice(0, 16);
+  if (!me()) return;
+  writeChain = writeChain.then(() => {
+    const of = Object.assign({}, state.groups);
+    if (clean) of[id] = clean; else delete of[id];
+    return Backend.commit([setOp("groups/" + state.myId, {of})])
+      .then(() => { state.groups = of; renderAll(); toast(L.groupSaved, true); })
+      .catch(onWriteError);
+  });
 }
 
 /* Katıl on a free friend: the joiner writes into their own document, joinFree: friend id -> that friend's free time.
@@ -420,6 +502,47 @@ function toggleJoinFree(id) {
   toast(on ? L.freeJoinOff : L.freeJoinOn(nameOf(id)), true);
 }
 
+/* Messages. After "Tulen" on a free friend we may send that friend a short message. It waits in messages/<id> until the
+   receiver reads it or MSG_TTL has passed. Only the receiver can read or clear it (firebase/firestore.rules). */
+const MSG_TTL = 2 * HOUR, MSG_MAX = 200;
+let msgSeen = null;      // ids already announced; the first snapshot only sets the baseline
+function listenInbox() {
+  Backend.watchQuery("messages", "to", state.myId, onInbox, () => setTimeout(listenInbox, RETRY_MS));
+}
+function onInbox(rows) {
+  const cutoff = now(), next = {};
+  for (const r of rows) {
+    if (r.data.at + MSG_TTL < cutoff) { Backend.commit([delOp("messages/" + r.id)]).catch(() => {}); continue; }   // too old: remove it
+    next[r.id] = r.data;
+  }
+  if (msgSeen) for (const id of Object.keys(next)) if (!msgSeen.has(id)) toast(T[state.lang].msgFrom(nameOf(next[id].from)), true);
+  msgSeen = new Set(Object.keys(next));
+  state.inbox = next;
+  renderAll();
+}
+/* Live messages from one friend to us, oldest first, each with its document id. A message older than MSG_TTL is left out
+   at once, even before the listener removes it, so the two-hour limit holds while the app stays open. */
+const inboxFrom = id => Object.keys(state.inbox)
+  .filter(k => state.inbox[k].from === id && state.inbox[k].at + MSG_TTL > now())
+  .map(k => ({id: k, ...state.inbox[k]}))
+  .sort((a, b) => a.at - b.at);
+function sendMessage(id, raw) {
+  const L = T[state.lang], text = String(raw || "").trim().slice(0, MSG_MAX);
+  if (!text) return toast(L.msgEmpty);
+  if (!me() || !isMutual(id) || !joinedFree(id)) return toast(L.msgNeedJoin);
+  const mid = "m" + now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const data = {from: state.myId, to: id, text, at: now()};
+  // Queued behind the last write, so the join that allows the message is already stored when the rules check it.
+  writeChain = writeChain.then(() => Backend.commit([setOp("messages/" + mid, data)])
+    .then(() => { if (state.sheet === "msg") closeSheet(); toast(L.msgSent, true); })
+    .catch(onWriteError));
+}
+function readMessages(id) {
+  const ids = inboxFrom(id).map(x => x.id);   // exactly the messages the card shows
+  if (!ids.length) return;
+  writeChain = writeChain.then(() => Backend.commit(ids.map(k => delOp("messages/" + k))).catch(onWriteError));
+}
+
 /* Friends. A request is a document from the person who adds to the person who is added.
    Once each side lists the other, the rules let them read each other's private data. */
 function befriend(id) {
@@ -435,6 +558,7 @@ function removeFriend(id) {
   if (state.invOut[id]) extra.push(delOp("invites/" + state.myId + "_" + id));
   if (state.invIn[id]) extra.push(delOp("invites/" + id + "_" + state.myId));
   changeMe(d => { if (d.friends) delete d.friends[id]; return d; }, extra);
+  if (groupOf(id)) setGroup(id, "");   // a removed friend leaves their group too
 }
 async function addByCode(raw) {
   const L = T[state.lang], m = me();
@@ -530,7 +654,7 @@ function wipeMe() {
   writeChain = writeChain.then(() => Backend.commit(extra)
     .then(() => {
       delete state.profiles[id]; delete state.priv[id];
-      state.pendingMe = null; state.fixedUp = false; state.wipeArmed = false;
+      state.pendingMe = null; state.fixedUp = false; state.wipeArmed = false; state.inbox = {};
       state.view = "map"; state.planArm = null;
       state.draft = {name: "", color: PALETTE[1], spot: null};
       state.onboardShown = true;

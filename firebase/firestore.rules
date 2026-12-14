@@ -56,5 +56,59 @@ service cloud.firestore {
         && inviteId == request.resource.data.from + '_' + request.resource.data.to;
       allow delete: if signedIn() && (resource == null || request.auth.uid == resource.data.from || request.auth.uid == resource.data.to);
     }
+
+    // Messages to a friend, sent after you joined their Free Now ("Tulen"). The sender must be a mutual friend who joined
+    // the friend's current free time. Only the receiver can read a message or clear it.
+    match /messages/{messageId} {
+      allow get: if signedIn() && (request.auth.uid == resource.data.from || request.auth.uid == resource.data.to);
+      allow list: if signedIn() && request.auth.uid == resource.data.to;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['from', 'to', 'text', 'at'])
+        && request.resource.data.from == request.auth.uid
+        && request.resource.data.to != request.auth.uid
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 200
+        && request.resource.data.at is number
+        && request.auth.uid in get(/databases/$(database)/documents/people/$(request.resource.data.to)).data.friends
+        && request.resource.data.to in get(/databases/$(database)/documents/people/$(request.auth.uid)).data.friends
+        && get(/databases/$(database)/documents/people/$(request.auth.uid)).data.joinFree[request.resource.data.to] == get(/databases/$(database)/documents/people/$(request.resource.data.to)).data.free
+        && get(/databases/$(database)/documents/people/$(request.resource.data.to)).data.free > request.time.toMillis();
+      allow delete: if signedIn() && request.auth.uid == resource.data.to;
+    }
+
+    // Friend groups: which friend is in which group. Only the owner can read or write it.
+    match /groups/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['of'])
+        && request.resource.data.of is map
+        && request.resource.data.of.size() <= 200;
+      allow delete: if signedIn() && request.auth.uid == uid;
+    }
+
+    // Who is going to a plan. Readable by the owner and the owner's mutual friends, so people who are not our friends can
+    // be named as well. A joiner changes only their own entry in going, and only while a mutual friend of the owner.
+    match /plans/{planKey} {
+      allow get: if signedIn() && (
+        request.auth.uid == resource.data.owner ||
+        (request.auth.uid in get(/databases/$(database)/documents/people/$(resource.data.owner)).data.friends &&
+         resource.data.owner in get(/databases/$(database)/documents/people/$(request.auth.uid)).data.friends)
+      );
+      allow create: if signedIn()
+        && request.resource.data.owner == request.auth.uid
+        && request.resource.data.keys().hasOnly(['owner', 'going'])
+        && request.resource.data.going.size() == 0;
+      allow update: if signedIn()
+        && request.resource.data.owner == resource.data.owner
+        && request.resource.data.keys().hasOnly(['owner', 'going'])
+        && (
+          request.auth.uid == resource.data.owner ||
+          (request.resource.data.going.diff(resource.data.going).affectedKeys().hasOnly([request.auth.uid])
+           && request.auth.uid in get(/databases/$(database)/documents/people/$(resource.data.owner)).data.friends
+           && resource.data.owner in get(/databases/$(database)/documents/people/$(request.auth.uid)).data.friends)
+        );
+      allow delete: if signedIn() && (resource == null || request.auth.uid == resource.data.owner);
+    }
   }
 }
