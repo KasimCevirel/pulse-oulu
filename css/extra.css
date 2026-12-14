@@ -72,3 +72,15 @@ input[type=date],input[type=time]{width:100%;border:1px solid var(--line);backgr
 .placebar #placeCancel{background:transparent;color:var(--surface);box-shadow:inset 0 0 0 1.5px currentColor}
 #placeBar:not([hidden]) ~ .toasts{top:220px}
 #placeBar:not([hidden]) ~ .dock{display:none}
+
+/* Friend card: each kind of option sits in its own section under a divider. Removing is a plain link at the end, away from the rest. */
+.fsec{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+.fsec>label.lbl{margin:0 0 10px}
+.fsec>.btn.wide{margin-top:0}
+.fsec>.btn.wide+.btn.wide{margin-top:8px}
+.actions2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.gchips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.gchips button{padding:7px 12px;border-radius:999px;border:1px solid var(--line);font-size:13px;font-weight:600;background:var(--surface);color:var(--fg)}
+.gchips button[aria-pressed="true"]{background:var(--fg);border-color:var(--fg);color:var(--surface)}
+.kickrow{display:flex;justify-content:center;margin-top:16px}
+.kick{background:none;color:var(--accent);font-weight:700;font-size:14px;min-height:44px;padding:0 16px;border-radius:12px}

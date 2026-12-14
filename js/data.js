@@ -504,7 +504,7 @@ function toggleJoinFree(id) {
 
 /* Messages. After "Tulen" on a free friend we may send that friend a short message. It waits in messages/<id> until the
    receiver reads it or MSG_TTL has passed. Only the receiver can read or clear it (firebase/firestore.rules). */
-const MSG_TTL = 2 * HOUR, MSG_MAX = 200;
+const MSG_TTL = 24 * HOUR, MSG_MAX = 200;
 let msgSeen = null;      // ids already announced; the first snapshot only sets the baseline
 function listenInbox() {
   Backend.watchQuery("messages", "to", state.myId, onInbox, () => setTimeout(listenInbox, RETRY_MS));
@@ -520,27 +520,54 @@ function onInbox(rows) {
   state.inbox = next;
   renderAll();
 }
-/* Live messages from one friend to us, oldest first, each with its document id. A message older than MSG_TTL is left out
-   at once, even before the listener removes it, so the two-hour limit holds while the app stays open. */
-const inboxFrom = id => Object.keys(state.inbox)
-  .filter(k => state.inbox[k].from === id && state.inbox[k].at + MSG_TTL > now())
+/* Our received messages that have not expired, oldest first, each with its document id. An expired one is left out at once,
+   even before the listener removes it, so the 24-hour limit holds while the app stays open. */
+const liveInbox = () => Object.keys(state.inbox)
+  .filter(k => state.inbox[k].at + MSG_TTL > now())
   .map(k => ({id: k, ...state.inbox[k]}))
   .sort((a, b) => a.at - b.at);
+const unreadFrom = id => liveInbox().filter(x => x.from === id && !x.read);
+const unreadCount = () => liveInbox().filter(x => !x.read).length;
 function sendMessage(id, raw) {
   const L = T[state.lang], text = String(raw || "").trim().slice(0, MSG_MAX);
   if (!text) return toast(L.msgEmpty);
   if (!me() || !isMutual(id) || !joinedFree(id)) return toast(L.msgNeedJoin);
   const mid = "m" + now().toString(36) + Math.random().toString(36).slice(2, 7);
-  const data = {from: state.myId, to: id, text, at: now()};
+  const data = {from: state.myId, to: id, text, at: now(), read: false};
   // Queued behind the last write, so the join that allows the message is already stored when the rules check it.
   writeChain = writeChain.then(() => Backend.commit([setOp("messages/" + mid, data)])
     .then(() => { if (state.sheet === "msg") closeSheet(); toast(L.msgSent, true); })
     .catch(onWriteError));
 }
+/* Fields of a stored message. An update sends them all back unchanged, except for the field it changes. */
+function msgData(x, extra) {
+  const d = {from: x.from, to: x.to, text: x.text, at: x.at, read: x.read === true};
+  if (x.re) d.re = x.re;
+  return Object.assign(d, extra || {});
+}
+/* Marks one message as read. It stays in the inbox until it expires. */
+function readMessage(id) {
+  const x = state.inbox[id];
+  if (!x) return;
+  writeChain = writeChain.then(() => Backend.commit([setOp("messages/" + id, msgData(x, {read: true}))]).catch(onWriteError));
+}
+/* Marks every unread message from one friend as read. */
 function readMessages(id) {
-  const ids = inboxFrom(id).map(x => x.id);   // exactly the messages the card shows
-  if (!ids.length) return;
-  writeChain = writeChain.then(() => Backend.commit(ids.map(k => delOp("messages/" + k))).catch(onWriteError));
+  const ops = unreadFrom(id).map(x => setOp("messages/" + x.id, msgData(x, {read: true})));
+  if (!ops.length) return;
+  writeChain = writeChain.then(() => Backend.commit(ops).catch(onWriteError));
+}
+/* A reply to a message we received: it goes back to that friend and is a message in their inbox. Only mutual friends can
+   exchange replies, and the rules accept one only while the message it answers is still in the inbox. */
+function sendReply(to, re, raw) {
+  const L = T[state.lang], text = String(raw || "").trim().slice(0, MSG_MAX);
+  if (!text) return toast(L.msgEmpty);
+  if (!me() || !isMutual(to)) return toast(L.msgNeedMutual);
+  const mid = "m" + now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const data = {from: state.myId, to, text, at: now(), read: false, re};
+  writeChain = writeChain.then(() => Backend.commit([setOp("messages/" + mid, data)])
+    .then(() => { if (state.sheet === "reply") closeSheet(); toast(L.msgSent, true); })
+    .catch(onWriteError));
 }
 
 /* Friends. A request is a document from the person who adds to the person who is added.

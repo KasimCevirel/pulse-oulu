@@ -57,13 +57,15 @@ service cloud.firestore {
       allow delete: if signedIn() && (resource == null || request.auth.uid == resource.data.from || request.auth.uid == resource.data.to);
     }
 
-    // Messages to a friend, sent after you joined their Free Now ("Tulen"). The sender must be a mutual friend who joined
-    // the friend's current free time. Only the receiver can read a message or clear it.
+    // Messages to a friend. An ordinary message is sent after you joined their Free Now ("Tulen"); a reply is sent to a
+    // message you received in the last 24 hours. Both need a mutual friendship. The receiver can mark a message read and
+    // clear it; nobody else can see it.
     match /messages/{messageId} {
       allow get: if signedIn() && (request.auth.uid == resource.data.from || request.auth.uid == resource.data.to);
       allow list: if signedIn() && request.auth.uid == resource.data.to;
       allow create: if signedIn()
-        && request.resource.data.keys().hasOnly(['from', 'to', 'text', 'at'])
+        && request.resource.data.keys().hasOnly(['from', 'to', 'text', 'at', 'read', 're'])
+        && request.resource.data.read == false
         && request.resource.data.from == request.auth.uid
         && request.resource.data.to != request.auth.uid
         && request.resource.data.text is string
@@ -72,8 +74,19 @@ service cloud.firestore {
         && request.resource.data.at is number
         && request.auth.uid in get(/databases/$(database)/documents/people/$(request.resource.data.to)).data.friends
         && request.resource.data.to in get(/databases/$(database)/documents/people/$(request.auth.uid)).data.friends
-        && get(/databases/$(database)/documents/people/$(request.auth.uid)).data.joinFree[request.resource.data.to] == get(/databases/$(database)/documents/people/$(request.resource.data.to)).data.free
-        && get(/databases/$(database)/documents/people/$(request.resource.data.to)).data.free > request.time.toMillis();
+        && (
+          (!('re' in request.resource.data)
+            && get(/databases/$(database)/documents/people/$(request.auth.uid)).data.joinFree[request.resource.data.to] == get(/databases/$(database)/documents/people/$(request.resource.data.to)).data.free
+            && get(/databases/$(database)/documents/people/$(request.resource.data.to)).data.free > request.time.toMillis())
+          ||
+          ('re' in request.resource.data
+            && get(/databases/$(database)/documents/messages/$(request.resource.data.re)).data.from == request.resource.data.to
+            && get(/databases/$(database)/documents/messages/$(request.resource.data.re)).data.to == request.auth.uid
+            && get(/databases/$(database)/documents/messages/$(request.resource.data.re)).data.at + 86400000 > request.time.toMillis())
+        );
+      allow update: if signedIn() && request.auth.uid == resource.data.to
+        && request.resource.data.read == true
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
       allow delete: if signedIn() && request.auth.uid == resource.data.to;
     }
 

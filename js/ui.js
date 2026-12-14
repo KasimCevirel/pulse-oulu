@@ -8,6 +8,9 @@ function renderChrome() {
   $("ptsBtn").innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" style="fill:var(--accent)"><path d="M12 21s-8-5.2-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 10c0 5.8-8 11-8 11z"/></svg><b>${pointsOf(m)}</b> ${L.pts}`;
   const inc = incomingIds().length;
   $("friendsBtn").innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.4 3.3-5.5 6.5-5.5s5.7 2.1 6.5 5.5"/><circle cx="17" cy="9" r="2.8"/><path d="M16.5 14.6c2.6.2 4.3 2.1 4.9 5.1"/></svg>${inc ? `<span class="badge">${inc}</span>` : ""}`;
+  const unread = unreadCount(), inboxBtn = $("inboxBtn");
+  inboxBtn.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>${unread ? `<span class="badge">${unread}</span>` : ""}`;
+  inboxBtn.setAttribute("aria-label", L.inboxTitle);
   $("langBtn").textContent = LANGS[(LANGS.indexOf(state.lang) + 1) % LANGS.length].toUpperCase();
   $("attrLink").textContent = L.attr;
   $("views").innerHTML = [["map", L.viewMap], ["list", L.viewList], ["plans", L.viewPlans]]
@@ -103,7 +106,7 @@ function listHTML() {
         if (hasFresh(f) && safeMood(f.mood)) tags += `<span class="tag">${MOODS[f.mood]}</span>`;
       }
     }
-    if (inboxFrom(id).length) tags = `<span class="tag">${L.msgTag}</span>` + tags;
+    if (unreadFrom(id).length) tags = `<span class="tag">${L.msgTag}</span>` + tags;
     return `<button type="button" class="lrow" data-open="${esc(id)}">${av(f)}<span class="info"><b>${esc(f.name || L.unknown)}</b><p>${esc(status)}</p></span><span class="tags">${tags}</span></button>`;
   };
   const incoming = state.filter === "all" ? incomingIds() : [];
@@ -193,6 +196,7 @@ function savePlan() {
 /* An open Friends or friend sheet shows live data, so redraw it when that data changes. The code box is left
    alone while someone types in it, and a friend who is no longer there closes the sheet. */
 function refreshOpenSheet() {
+  if (state.sheet === "inbox") return openInbox();
   if (state.sheet === "friends") {
     const code = $("codeIn");
     if (code && !code.value && document.activeElement !== code) openFriends();
@@ -258,27 +262,31 @@ function openFriend(id) {
   const note = shows
     ? `<div class="post-card"><div class="note">${safeMood(f.mood) ? `<span class="tag">${MOODS[f.mood]} ${L.moods[f.mood]}</span> ` : ""}${isFree(f) ? `<span class="tag free">${L.free}</span>` : ""}${f.note ? `<span style="display:block;margin-top:8px">${esc(f.note)}</span>` : ""}</div><div class="meta"><span>${L.ago(Math.max(1, Math.round((now() - f.noteAt) / 60000)))}</span><span>${L.noteLeft(left)}</span></div></div>`
     : "";
-  const actions = isMutual(id)
-    ? `<div class="actions"><button class="btn outline${state.route === id ? " on" : ""}" type="button" data-act="route" data-id="${esc(id)}">${state.route === id ? L.stopRoute : L.go}</button><button class="btn" type="button" data-act="meet" data-id="${esc(id)}">${L.meet}</button><button class="btn danger" type="button" data-act="remove" data-id="${esc(id)}">${L.remove}</button></div>`
-    : `<div class="actions" style="grid-template-columns:1fr"><button class="btn danger" type="button" data-act="remove" data-id="${esc(id)}">${L.remove}</button></div>`;
-  const joined = joinedFree(id);
-  const joinBtn = isMutual(id) && isFree(f)
+  const mutual = isMutual(id), joined = joinedFree(id);
+  // Each kind of option gets a section under its own divider: meeting up first, groups after, removing as a plain link at the end.
+  const section = (label, body) => `<section class="fsec">${label ? `<label class="lbl">${label}</label>` : ""}${body}</section>`;
+  const joinBtn = mutual && isFree(f)
     ? `<button class="btn primary wide" type="button" data-act="joinFree" data-id="${esc(id)}" aria-pressed="${joined}">${joined ? L.freeJoined : L.freeJoin}</button>`
     : "";
-  const msgBtn = isMutual(id) && joined
-    ? `<button class="btn wide" type="button" data-act="writeMsg" data-id="${esc(id)}">${L.msgWrite}</button>`
+  const msgBtn = mutual && joined
+    ? `<button class="btn outline wide" type="button" data-act="writeMsg" data-id="${esc(id)}">${L.msgWrite}</button>`
     : "";
-  // Every live message from this friend waits here until "read"; that clears exactly the messages shown.
-  const inbox = inboxFrom(id), last = inbox[inbox.length - 1];
+  const meetSec = joinBtn || msgBtn ? section("", `${joinBtn}${msgBtn}`) : "";
+  const actionsSec = mutual
+    ? section(L.actionsLbl, `<div class="actions2"><button class="btn outline${state.route === id ? " on" : ""}" type="button" data-act="route" data-id="${esc(id)}">${state.route === id ? L.stopRoute : L.go}</button><button class="btn" type="button" data-act="meet" data-id="${esc(id)}">${L.meet}</button></div>`)
+    : "";
+  // Unread messages from this friend wait here; "Okundu" marks them read, "Yanıtla" answers the newest one.
+  const inbox = unreadFrom(id), last = inbox[inbox.length - 1];
   const msgCard = last
-    ? `<div class="post-card"><div class="note"><span class="tag">${L.msgNew}</span>${inbox.map(x => `<span style="display:block;margin-top:8px;overflow-wrap:anywhere">${esc(x.text)}</span>`).join("")}</div><div class="meta"><span>${L.ago(Math.max(1, Math.round((now() - last.at) / 60000)))}</span><button class="btn small" type="button" data-act="readMsg" data-id="${esc(id)}">${L.msgRead}</button></div></div>`
+    ? `<div class="post-card"><div class="note"><span class="tag">${L.msgNew}</span>${inbox.map(x => `<span style="display:block;margin-top:8px;overflow-wrap:anywhere">${esc(x.text)}</span>`).join("")}</div><div class="meta"><span>${L.ago(Math.max(1, Math.round((now() - last.at) / 60000)))}</span><span style="display:flex;gap:6px">${isMutual(id) ? `<button class="btn small" type="button" data-act="replyOpen" data-id="${esc(last.id)}">${L.replyBtn}</button>` : ""}<button class="btn small" type="button" data-act="readMsg" data-id="${esc(id)}">${L.msgRead}</button></span></div></div>`
     : "";
-  // Friend group: the group names as buttons, "no group", and a field for a new name. Only for people we have added.
+  // Friend group: the group names as chips, "no group", and a field for a new name. Only for people we have added.
   const gName = groupOf(id);
-  const groupBlock = linkedTo(m, id)
-    ? `<label class="lbl">${L.groupLbl}</label><div class="moods">${groupNames().map(g => `<button type="button" data-act="setGroup" data-id="${esc(id)}" data-name="${esc(g)}" aria-pressed="${gName === g}">${esc(g)}</button>`).join("")}<button type="button" data-act="setGroup" data-id="${esc(id)}" data-name="" aria-pressed="${!gName}">${L.noGroup}</button></div><form class="send" id="groupForm" data-id="${esc(id)}"><input type="text" id="groupIn" maxlength="16" autocomplete="off" placeholder="${esc(L.groupPh)}"><button class="btn small" type="submit">${L.groupAdd}</button></form>`
+  const groupSec = linkedTo(m, id)
+    ? section(L.groupLbl, `<div class="gchips">${groupNames().map(g => `<button type="button" data-act="setGroup" data-id="${esc(id)}" data-name="${esc(g)}" aria-pressed="${gName === g}">${esc(g)}</button>`).join("")}<button type="button" data-act="setGroup" data-id="${esc(id)}" data-name="" aria-pressed="${!gName}">${L.noGroup}</button></div><form class="send" id="groupForm" data-id="${esc(id)}"><input type="text" id="groupIn" maxlength="16" autocomplete="off" placeholder="${esc(L.groupPh)}"><button class="btn small" type="submit">${L.groupAdd}</button></form>`)
     : "";
-  openSheet("friend",`<div class="head${isFree(f) ? " free" : ""}"><div class="av" style="background:${safeColor(f.color)}">${esc(initials(f.name))}</div><div><h2>${esc(f.name || L.unknown)}</h2><div class="sub">${esc(sub)}</div></div></div>${msgCard}${note}${joinBtn}${msgBtn}${groupBlock}${actions}`);
+  const removeRow = `<div class="kickrow"><button class="kick" type="button" data-act="remove" data-id="${esc(id)}">${L.remove}</button></div>`;
+  openSheet("friend",`<div class="head${isFree(f) ? " free" : ""}"><div class="av" style="background:${safeColor(f.color)}">${esc(initials(f.name))}</div><div><h2>${esc(f.name || L.unknown)}</h2><div class="sub">${esc(sub)}</div></div></div>${msgCard}${note}${meetSec}${actionsSec}${groupSec}${removeRow}`);
 }
 
 /* The message sheet, open only after "Tulen" on this friend. sendMessage in data.js writes the message. */
@@ -291,6 +299,32 @@ function openMessage(id) {
     <div class="hint">${L.msgHint}</div>
     <button class="btn primary wide" type="button" data-act="sendMsg" data-id="${esc(id)}">${L.msgSend}</button>`);
   $("msgText").focus();
+}
+
+/* The inbox: the messages we received that have not expired, newest first. Each can be marked read, and answered when the
+   sender is a mutual friend. */
+function openInbox() {
+  const L = T[state.lang], list = liveInbox().slice().reverse();
+  const row = x => {
+    const ago = L.ago(Math.max(1, Math.round((now() - x.at) / 60000)));
+    const reply = isMutual(x.from) ? `<button class="btn small" type="button" data-act="replyOpen" data-id="${esc(x.id)}">${L.replyBtn}</button>` : "";
+    const read = x.read ? `<span class="tag">${L.msgWasRead}</span>` : `<button class="btn small" type="button" data-act="readOne" data-id="${esc(x.id)}">${L.msgRead}</button>`;
+    return `<div class="row"><div><b>${esc(nameOf(x.from))}${x.re ? ` · ${esc(L.replyTag)}` : ""}</b><p>${esc(x.text)}</p><p>${esc(ago)}${x.read ? "" : ` · ${esc(L.msgNew)}`}</p></div><div style="display:flex;gap:6px;flex:none;align-items:center">${reply}${read}</div></div>`;
+  };
+  openSheet("inbox", `<h2>${esc(L.inboxTitle)}</h2>` + (list.length ? list.map(row).join("") : `<p class="hint">${esc(L.inboxNone)}</p>`));
+}
+/* Reply to one received message; the quoted text is that message. */
+function openReply(mid) {
+  const L = T[state.lang], x = state.inbox[mid];
+  if (!x || x.at + MSG_TTL <= now()) return;
+  if (!isMutual(x.from)) return toast(L.msgNeedMutual);
+  openSheet("reply", `<h2>${esc(L.replyTo(nameOf(x.from)))}</h2>
+    <div class="post-card"><div class="note">${esc(x.text)}</div></div>
+    <label class="lbl" for="replyText">${L.msgLbl}</label>
+    <textarea id="replyText" rows="3" maxlength="${MSG_MAX}" placeholder="${esc(L.msgPh)}"></textarea>
+    <div class="hint">${L.msgHint}</div>
+    <button class="btn primary wide" type="button" data-act="sendReply" data-id="${esc(mid)}">${L.msgSend}</button>`);
+  $("replyText").focus();
 }
 
 function openFriends() {
@@ -363,7 +397,7 @@ function setLang(l) {
 /* Taps and buttons: one delegated handler. */
 document.addEventListener("click", e => {
   if (performance.now() < suppressUntil) return;
-  const el = e.target.closest("[data-act],[data-c],[data-g],[data-m],[data-color],[data-v],[data-open],[data-tm],[data-td],.pin,#shareBtn,#freeBtn,#postBtn,#meBtn,#ptsBtn,#friendsBtn,#langBtn,#gpsBtn,#placeCancel,#scrim,#zin,#zout");
+  const el = e.target.closest("[data-act],[data-c],[data-g],[data-m],[data-color],[data-v],[data-open],[data-tm],[data-td],.pin,#shareBtn,#freeBtn,#postBtn,#meBtn,#ptsBtn,#friendsBtn,#inboxBtn,#langBtn,#gpsBtn,#placeCancel,#scrim,#zin,#zout");
   if (!el) return;
   if (el.id === "scrim") return closeSheet();
   if (el.id === "zin") return zoomAt(1.25, V.vw / 2, V.vh / 2);
@@ -372,6 +406,7 @@ document.addEventListener("click", e => {
   if (el.id === "meBtn") return openMe();
   if (el.id === "ptsBtn") return openPoints();
   if (el.id === "friendsBtn") return me() ? openFriends() : openOnboard();
+  if (el.id === "inboxBtn") return me() ? openInbox() : openOnboard();
   if (el.id === "postBtn") return me() ? openNote() : openOnboard();
   if (el.id === "shareBtn") return toggleShare();
   if (el.id === "freeBtn") return toggleFree();
@@ -404,6 +439,9 @@ document.addEventListener("click", e => {
     case "writeMsg": return openMessage(id);
     case "sendMsg": { const box = $("msgText"); return sendMessage(id, box ? box.value : ""); }
     case "readMsg": return readMessages(id);
+    case "readOne": return readMessage(id);
+    case "replyOpen": return openReply(id);
+    case "sendReply": { const box = $("replyText"), x = state.inbox[id]; return x && sendReply(x.from, id, box ? box.value : ""); }
     case "setGroup": return setGroup(id, el.dataset.name);
     case "remove": removeFriend(id); return state.sheet === "friend" ? closeSheet() : openFriends();
     case "accept": befriend(id); toast(T[state.lang].nowMutual(nameOf(id)), true); return state.sheet === "friends" ? openFriends() : undefined;
