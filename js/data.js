@@ -4,7 +4,7 @@ const Z = 14, TILE = 256, X0 = 9348, Y0 = 4256, WORLD = Math.pow(2, Z) * TILE;
 const HOUR = 3600e3, NOTE_TTL = 24 * HOUR, FREE_TTL = 60 * 60e3, MEET_RANGE = 150, MEET_POINTS = 10;
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const GRID = 0.001;                       // about 110 m: a spot is never stored more precisely than this
-const RETRY_MS = 10e3, REFRESH_MS = 5 * 60e3;
+const RETRY_MS = 10e3, DENIED_MS = 60e3, REFRESH_MS = 5 * 60e3;
 const NEED_SPOT = {fi: "Tapaaminen vaatii näkyvän sijainnin", tr: "Buluşmak için konumun görünür olmalı", en: "Meeting needs your visible location"};
 
 /* World pixels <-> longitude/latitude: Web Mercator at zoom 14 (256 px tiles), origin X0, Y0. */
@@ -44,9 +44,12 @@ const state = {
   placing: null,      // null | "share" | "spot" | "onboard"
   draft: {name: "", color: PALETTE[1], spot: null},
   sheet: null, wipeArmed: false,
-  inbox: {},          // messages to us: id -> {from, to, text, at}; see the messages section below
-  groups: {},         // our friend groups: friend id -> group name (groups/<uid>)
-  planDocs: {},       // plan key -> {owner, going} (plans/<key>)
+  inbox: {},          // messages to us: id -> {from, to, text, at, read}; see the messages section below
+  sent: {},           // messages we sent: id -> {from, to, text, at, read}; read is set by the receiver
+  groups: {},         // our friend groups: friend id -> list of group names (groups/<uid>); an older entry is one name as a string
+  planDocs: {},       // plan key -> {owner, going, title, day, from, to, place, at, aud} (plans/<key>)
+  notes: {},          // owner id -> {note, mood, noteAt, aud} (notes/<uid>); a missing or denied note means none for us
+  audDraft: {mode: "all", people: [], group: null},   // the audience picked in the note or plan form (ui.js)
   others: {}          // profiles of people who are not our friends but are going to a plan we can see
 };
 const live = {gotProfile: false, gotPriv: false};
@@ -115,8 +118,12 @@ function startLive() {
   watchSelf("invIn", fail => Backend.watchQuery("invites", "to", id, rows => { onInvites("in", rows); selfOk("invIn"); }, fail));
   watchSelf("invOut", fail => Backend.watchQuery("invites", "from", id, rows => { onInvites("out", rows); selfOk("invOut"); }, fail));
   listenInbox();
+  listenSent();
   listenGroups();
+  ensureNoteWatchers();
+  setInterval(retryDeniedAll, DENIED_MS);
   setInterval(refreshPriv, REFRESH_MS);
+  setInterval(dropExpired, MSG_CLEAN_MS);
 }
 function watchSelf(key, start) {
   start(e => {
@@ -143,9 +150,11 @@ function onPriv(id, s) {
     if (!s.fromCache) live.gotPriv = true;
     ensureWatchers();
   }
+  retryDenied(id);        // what this person shares may have changed, so a refused listener is tried again
   rebuildPeople();
   ensurePlanWatchers();   // a friend's document can name plans we now need to watch
-  if (id === state.myId) checkLoaded();
+  ensureNoteWatchers();
+  if (id === state.myId) { pruneOwnNote(); checkLoaded(); }
   renderAll();
 }
 function onInvites(kind, rows) {
@@ -166,7 +175,7 @@ function afterLoad() {
     if (!state.onboardShown) { state.onboardShown = true; openOnboard(); }
     return;
   }
-  // Privacy fix-ups, once per visit: hidden means no spot and no note, and a note older than 24 h goes.
+  // Once per visit: hidden means no spot; plans and going marks that have run out are removed. Notes: see pruneOwnNote.
   if (!state.fixedUp) {
     state.fixedUp = true;
     const fix = {};
@@ -174,8 +183,8 @@ function afterLoad() {
     // Plans that have ended, and going marks that have run out, are removed.
     if (Object.keys(livePlans(m.plans)).length !== Object.keys(m.plans || {}).length) fix.plans = livePlans(m.plans);
     if (Object.keys(liveRsvp(m.rsvp)).length !== Object.keys(m.rsvp || {}).length) fix.rsvp = liveRsvp(m.rsvp);
-    if ((m.note || m.mood) && (!m.sharing || !hasFresh(m))) { fix.note = null; fix.mood = null; fix.noteAt = 0; }
     if (Object.keys(fix).length) changeMe(d => Object.assign(d, fix));
+    migrateLegacy().catch(() => {});
   }
 }
 
@@ -197,6 +206,7 @@ function ensureWatchers() {
   }
   rebuildPeople();
   ensurePlanWatchers();
+  ensureNoteWatchers();
 }
 function watchFriend(id) {
   const key = "p" + id;
@@ -215,13 +225,15 @@ function stopWatch(key) {
 }
 function refreshPriv() {
   for (const key of Object.keys(watch)) if (key[0] === "p" && typeof watch[key] === "function") stopWatch(key);
+  for (const id of Object.keys(noteWatch)) if (noteWatch[id] === "denied") delete noteWatch[id];
+  for (const key of Object.keys(planWatch)) if (planWatch[key] === "denied") delete planWatch[key];
   ensureWatchers();
   renderAll();
 }
 function rebuildPeople() {
   const next = {};
   for (const id of new Set([...Object.keys(state.profiles), ...Object.keys(state.priv)])) {
-    next[id] = Object.assign({}, state.profiles[id] || {}, state.priv[id] || {});
+    next[id] = Object.assign({}, state.profiles[id] || {}, state.priv[id] || {}, noteOf(id));
   }
   if (state.profiles[state.myId]) {
     next[state.myId] = Object.assign({sharing: false, spot: null, free: 0, mood: null, note: null, noteAt: 0, friends: {}, meets: [], plans: {}, rsvp: {}}, next[state.myId]);
@@ -237,7 +249,6 @@ function commitMe(next, extra) {
   const profile = {name: next.name, color: next.color, code: next.code, updatedAt: next.updatedAt};
   const priv = {
     sharing: next.sharing === true, spot: next.spot || null, free: next.free || 0,
-    mood: next.mood || null, note: next.note || null, noteAt: next.noteAt || 0,
     friends: next.friends || {}, meets: next.meets || [], plans: livePlans(next.plans), rsvp: liveRsvp(next.rsvp), joinFree: next.joinFree || {},
     createdAt: next.createdAt || now(), updatedAt: next.updatedAt
   };
@@ -301,7 +312,7 @@ function toggleShare() {
   const m = me(), L = T[state.lang];
   if (!m) return openOnboard();
   if (m.sharing) {
-    changeMe(d => { d.sharing = false; d.spot = null; d.free = 0; d.note = null; d.mood = null; d.noteAt = 0; return d; });
+    changeMe(d => { d.sharing = false; d.spot = null; d.free = 0; return d; }, [delOp("notes/" + state.myId)]);
     return toast(L.shareOffToast);
   }
   if (m.spot) {
@@ -318,16 +329,85 @@ function toggleFree() {
   changeMe(d => { d.free = now() + FREE_TTL; return d; });
   toast(L.freeToast, true);
 }
-function publishNote(text, mood) {
+/* Notes: one document per person, notes/<uid>, with its audience "aud". The owner writes it. A friend reads it only while the
+   rules allow (firebase/firestore.rules): we are mutual friends, the owner shares a location, and the audience includes us.
+   A refused listener is not retried until something changes (see retryDenied) or the next refresh. */
+const NO_NOTE = {note: null, mood: null, noteAt: 0};
+const AUD_MODES = ["all", "me", "people", "group"];
+const noteWatch = {};    // owner id -> unsubscribe; null while starting; "denied" while the rules refuse us
+const noteOf = id => {
+  const n = state.notes[id];
+  return n ? {note: n.note || null, mood: n.mood || null, noteAt: n.noteAt || 0} : NO_NOTE;
+};
+/* An audience as it is stored: the mode, the friends it names (mutual friends only) and the group name. */
+function cleanAud(a) {
+  const mode = AUD_MODES.includes(a && a.mode) ? a.mode : "all";
+  return {
+    mode,
+    people: mode === "people" ? (a.people || []).filter(id => isMutual(id)) : [],
+    group: mode === "group" ? ((a && a.group) || null) : null
+  };
+}
+function publishNote(text, mood, aud) {
   const L = T[state.lang], m = me();
   if (!m || !m.sharing) return toast(L.needShare);      // a hidden location shows no note
   const clean = String(text || "").trim().slice(0, 80) || null, mk = safeMood(mood);
   if (!clean && !mk) return;
-  changeMe(d => { d.note = clean; d.mood = mk; d.noteAt = now(); return d; });
-  toast(L.posted, true);
+  const data = {note: clean, mood: mk, noteAt: now(), aud: cleanAud(aud)};
+  writeChain = writeChain.then(() => Backend.commit([setOp("notes/" + state.myId, data)])
+    .then(() => toast(L.posted, true))
+    .catch(onWriteError));
 }
 function clearNote() {
-  changeMe(d => { d.note = null; d.mood = null; d.noteAt = 0; return d; });
+  writeChain = writeChain.then(() => Backend.commit([delOp("notes/" + state.myId)]).catch(onWriteError));
+}
+function ensureNoteWatchers() {
+  const m = me(), want = new Set([state.myId]);
+  if (m) for (const id of friendIds(m)) if (isMutual(id)) want.add(id);
+  for (const id of want) if (noteWatch[id] === undefined) watchNote(id);
+  for (const id of Object.keys(noteWatch)) {
+    if (want.has(id)) continue;
+    if (typeof noteWatch[id] === "function") noteWatch[id]();
+    delete noteWatch[id];
+    delete state.notes[id];
+  }
+}
+function watchNote(id) {
+  noteWatch[id] = null;   // starting
+  const off = Backend.watchDoc("notes/" + id, s => {
+    if (s.exists) state.notes[id] = s.data; else delete state.notes[id];
+    if (id === state.myId) pruneOwnNote();
+    rebuildPeople();
+    renderAll();
+  }, e => {
+    delete state.notes[id];
+    rebuildPeople();
+    if (e && e.code === "permission-denied") { noteWatch[id] = "denied"; renderAll(); return; }   // not visible to us
+    delete noteWatch[id];   // lost for another reason: try again later
+    setTimeout(ensureNoteWatchers, RETRY_MS);
+  });
+  if (noteWatch[id] === null) noteWatch[id] = off;
+}
+/* Our own note stays only while we share and it is still fresh; otherwise it is removed. Waits until both are known. */
+function pruneOwnNote() {
+  const id = state.myId, n = state.notes[id], p = state.priv[id];
+  if (!n || !p) return;
+  if (p.sharing === true && hasFresh(n)) return;
+  delete state.notes[id];
+  writeChain = writeChain.then(() => Backend.commit([delOp("notes/" + id)]).catch(() => {}));
+}
+/* A refused note or plan is looked at again every minute: its audience may have been widened, or a group changed, and
+   the owner's document does not change when a note is posted. A refused listener costs nothing to try again. */
+function retryDeniedAll() {
+  for (const id of Object.keys(noteWatch)) if (noteWatch[id] === "denied") delete noteWatch[id];
+  for (const key of Object.keys(planWatch)) if (planWatch[key] === "denied") delete planWatch[key];
+  ensureNoteWatchers();
+  ensurePlanWatchers();
+}
+/* Someone's shares changed, so what we were refused for them may now be allowed: listen again. */
+function retryDenied(id) {
+  if (noteWatch[id] === "denied") delete noteWatch[id];
+  for (const key of Object.keys(planWatch)) if (planWatch[key] === "denied" && key.startsWith(id + "_")) delete planWatch[key];
 }
 
 /* Plans: a day, a start and an optional end, shown to mutual friends only. A plan sits in its owner's private document,
@@ -335,7 +415,9 @@ function clearNote() {
    rsvp: plan id -> {owner, end}, so nobody writes into someone else's document. Ended plans and expired marks are dropped. */
 const PLAN_LIMIT = 30, PLAN_HOURS = 3;   // a plan without an end time lasts PLAN_HOURS from its start
 const planEnd = p => {
-  if (!p || !p.day || !p.from) return 0;
+  if (!p) return 0;
+  if (typeof p.end === "number") return p.end;   // an index entry keeps only the end time
+  if (!p.day || !p.from) return 0;
   const t = new Date(p.day + "T" + (p.to || p.from)).getTime();
   return isNaN(t) ? 0 : (p.to ? t : t + PLAN_HOURS * HOUR);
 };
@@ -349,11 +431,13 @@ const liveRsvp = rsvp => {
   for (const id of Object.keys(rsvp || {})) if (rsvp[id] && rsvp[id].end > now()) out[id] = rsvp[id];
   return out;
 };
-function addPlan(p) {
+/* A plan: its details and audience go to plans/<key>; our private document keeps only its id and end time. */
+function addPlan(p, aud) {
   const m = me();
   if (!m || Object.keys(livePlans(m.plans)).length >= PLAN_LIMIT) return null;
   const id = "p" + now().toString(36) + Math.random().toString(36).slice(2, 7);
-  changeMe(d => { d.plans = Object.assign({}, d.plans, {[id]: Object.assign({}, p, {at: now()})}); return d; }, [setOp("plans/" + planKeyOf(state.myId, id), {owner: state.myId, going: {}})]);
+  const details = Object.assign({}, p, {owner: state.myId, going: {}, at: now(), aud: cleanAud(aud)});
+  changeMe(d => { d.plans = Object.assign({}, d.plans, {[id]: {end: planEnd(p)}}); return d; }, [setOp("plans/" + planKeyOf(state.myId, id), details)]);
   return id;
 }
 function removePlan(id) {
@@ -374,7 +458,7 @@ function toggleGoing(id, owner, end) {
     if (on) delete rsvp[id]; else rsvp[id] = {owner, end};
     d.rsvp = rsvp;
     return d;
-  }, [setOp("plans/" + key, {owner, going})]);
+  }, [setOp("plans/" + key, Object.assign({}, doc, {going}))]);   // the whole document is replaced, so it is sent whole
 }
 /* Plans we may see: our own and those of mutual friends. Ended plans are left out. */
 function planList() {
@@ -384,7 +468,9 @@ function planList() {
     const src = owner === state.myId ? m : state.people[owner];
     const plans = livePlans(src && src.plans);
     for (const id of Object.keys(plans)) {
-      out.push({id, owner, mine: owner === state.myId, p: plans[id], end: planEnd(plans[id]), going: goingIds(id, owner)});
+      const doc = state.planDocs[planKeyOf(owner, id)];
+      if (!doc || typeof doc.title !== "string") continue;   // not visible to us, or not arrived yet
+      out.push({id, owner, mine: owner === state.myId, p: doc, end: planEnd(plans[id]), going: goingIds(id, owner)});
     }
   }
   return out.sort((a, b) => (a.p.day + "T" + a.p.from).localeCompare(b.p.day + "T" + b.p.from));
@@ -417,25 +503,43 @@ function ensurePlanWatchers() {
     delete state.planDocs[key];
   }
 }
-function watchPlan(key, owner) {
+function watchPlan(key) {
   planWatch[key] = null;   // starting
   const off = Backend.watchDoc("plans/" + key, s => {
-    if (s.exists) state.planDocs[key] = s.data;
-    else {
-      delete state.planDocs[key];
-      if (owner === state.myId) setPlanRecord(key);   // a plan from before records existed gets its empty record once
-    }
+    if (s.exists) state.planDocs[key] = s.data; else delete state.planDocs[key];
     renderAll();
-  }, () => {
-    // Refused or lost, for example because the rules are not published yet: try again later.
-    delete planWatch[key];
+  }, e => {
     delete state.planDocs[key];
+    // Refused: the audience leaves us out. Not retried until a refresh or a change of shares (see retryDenied).
+    if (e && e.code === "permission-denied") { planWatch[key] = "denied"; renderAll(); return; }
+    // Lost for another reason, for example the network: try again later.
+    delete planWatch[key];
     setTimeout(ensurePlanWatchers, RETRY_MS);
   });
   if (planWatch[key] === null) planWatch[key] = off;
 }
-function setPlanRecord(key) {
-  writeChain = writeChain.then(() => Backend.commit([setOp("plans/" + key, {owner: state.myId, going: {}})]).catch(() => {}));
+/* Before audiences a note sat in our private document, and a plan sat there with its details. Both move to their own
+   documents, for everyone ("all"); the private document keeps only the plan index. Runs once per visit. */
+async function migrateLegacy() {
+  const id = state.myId, raw = state.priv[id];
+  if (!raw) return;
+  const plans = raw.plans || {};
+  const old = Object.keys(plans).filter(pid => typeof plans[pid].end !== "number" && typeof plans[pid].title === "string" && planEnd(plans[pid]) > now());
+  const legacyNote = !!(raw.note || raw.mood);
+  if (!legacyNote && !old.length) return;
+  const extra = [];
+  if (legacyNote && raw.sharing === true && hasFresh(raw)) {
+    extra.push(setOp("notes/" + id, {note: raw.note || null, mood: safeMood(raw.mood), noteAt: raw.noteAt, aud: cleanAud(null)}));
+  }
+  for (const pid of old) {
+    const e = plans[pid], key = planKeyOf(id, pid);
+    const cur = await Backend.getDoc("plans/" + key).catch(() => null);   // keep anyone who already joined
+    extra.push(setOp("plans/" + key, {owner: id, going: (cur && cur.going) || {}, title: e.title, day: e.day, from: e.from, to: e.to || null, place: e.place || null, at: e.at || now(), aud: cleanAud(null)}));
+  }
+  changeMe(d => {
+    for (const pid of old) if (d.plans && d.plans[pid]) d.plans[pid] = {end: planEnd(plans[pid])};
+    return d;
+  }, extra);
 }
 /* Profiles of people who are not in our friend list but are going to a plan we can see. A signed-in visitor may read them. */
 function ensureOthers(ids) {
@@ -445,30 +549,42 @@ function ensureOthers(ids) {
     Backend.getDoc("profiles/" + uid).then(p => { if (p) { state.others[uid] = p; renderAll(); } }).catch(() => {});
   }
 }
-/* Friend groups: our own list in groups/<uid>, which only we can read. It maps a friend's id to a group name. */
+/* Friend groups: our own list in groups/<uid>, which only we can read. It maps a friend's id to a list of group names, so a
+   friend can be in several groups. An older entry holds one name as a string; it still counts as one group. */
 function listenGroups() {
   Backend.watchDoc("groups/" + state.myId, s => {
     state.groups = (s.exists && s.data && s.data.of) || {};
     renderAll();
   }, () => setTimeout(listenGroups, RETRY_MS));
 }
-const groupOf = id => (state.groups && state.groups[id]) || null;
+const groupsOf = id => {
+  const v = state.groups && state.groups[id];
+  return Array.isArray(v) ? v : (v ? [v] : []);
+};
+const inGroup = (id, name) => groupsOf(id).includes(name);
 function groupNames() {
   const m = me();
   if (!m) return [];
-  return [...new Set(friendIds(m).map(groupOf).filter(Boolean))].sort((a, b) => a.localeCompare(b, LOCALES[state.lang]));
+  return [...new Set(friendIds(m).flatMap(groupsOf).filter(Boolean))].sort((a, b) => a.localeCompare(b, LOCALES[state.lang]));
 }
-function setGroup(id, name) {
-  const L = T[state.lang], clean = String(name || "").trim().slice(0, 16);
+/* Writes the whole groups/<uid> document. Every friend's list is kept, with older single names turned into lists; the friend we
+   change gets the list that fn returns. Writes queue in writeChain, so fn always sees the list that was saved last. */
+function editGroups(id, fn) {
+  const L = T[state.lang];
   if (!me()) return;
   writeChain = writeChain.then(() => {
-    const of = Object.assign({}, state.groups);
-    if (clean) of[id] = clean; else delete of[id];
+    const of = {};
+    for (const k of Object.keys(state.groups || {})) if (groupsOf(k).length) of[k] = groupsOf(k);
+    const next = [...new Set(fn(groupsOf(id)).map(s => String(s || "").trim().slice(0, 16)).filter(Boolean))];
+    if (next.length) of[id] = next; else delete of[id];
     return Backend.commit([setOp("groups/" + state.myId, {of})])
       .then(() => { state.groups = of; renderAll(); toast(L.groupSaved, true); })
       .catch(onWriteError);
   });
 }
+const toggleGroup = (id, name) => editGroups(id, list => list.includes(name) ? list.filter(g => g !== name) : [...list, name]);
+const addGroup = (id, name) => editGroups(id, list => [...list, name]);
+const clearGroups = id => editGroups(id, () => []);
 
 /* Katıl on a free friend: the joiner writes into their own document, joinFree: friend id -> that friend's free time.
    A join counts only while that same free time lasts, so an old join stops counting once the friend is free again. */
@@ -520,6 +636,37 @@ function onInbox(rows) {
   state.inbox = next;
   renderAll();
 }
+/* Messages we sent. The receiver sets read on them, so the sender can show "seen" under each one. The rules let the sender
+   list them (firebase/firestore.rules). */
+function listenSent() {
+  Backend.watchQuery("messages", "from", state.myId, onSent, () => setTimeout(listenSent, RETRY_MS));
+}
+function onSent(rows) {
+  const next = {};
+  for (const r of rows) next[r.id] = r.data;
+  state.sent = next;
+  dropExpired();
+  renderAll();
+}
+/* Our sent messages that have not expired, oldest first, each with its document id. */
+const liveSent = () => Object.keys(state.sent)
+  .filter(k => state.sent[k].at + MSG_TTL > now())
+  .map(k => ({id: k, ...state.sent[k]}))
+  .sort((a, b) => a.at - b.at);
+/* Expired messages are removed. The receiver's app removes what it received (onInbox). The sender's app removes what it sent,
+   which the rules allow only once MSG_TTL has passed. A delete that fails stays in state, so the next pass tries it again. */
+const MSG_CLEAN_MS = 10 * 60e3;
+const msgDeleting = new Set();   // message ids with a delete in flight
+function dropMessage(id) {
+  if (msgDeleting.has(id)) return;
+  msgDeleting.add(id);
+  Backend.commit([delOp("messages/" + id)]).catch(() => {}).finally(() => msgDeleting.delete(id));
+}
+function dropExpired() {
+  const cutoff = now();
+  for (const k of Object.keys(state.sent)) if (state.sent[k].at + MSG_TTL < cutoff) dropMessage(k);
+  for (const k of Object.keys(state.inbox)) if (state.inbox[k].at + MSG_TTL < cutoff) dropMessage(k);
+}
 /* Our received messages that have not expired, oldest first, each with its document id. An expired one is left out at once,
    even before the listener removes it, so the 24-hour limit holds while the app stays open. */
 const liveInbox = () => Object.keys(state.inbox)
@@ -570,6 +717,17 @@ function sendReply(to, re, raw) {
     .catch(onWriteError));
 }
 
+/* Feedback: what people miss or would like. It is stored with no name and no id; only the owner reads it, in the Firebase console. */
+const FEEDBACK_MAX = 500;
+function sendFeedback(raw) {
+  const L = T[state.lang], text = String(raw || "").trim().slice(0, FEEDBACK_MAX);
+  if (!text) return toast(L.feedbackEmpty);
+  const fid = "f" + now().toString(36) + Math.random().toString(36).slice(2, 7);
+  writeChain = writeChain.then(() => Backend.commit([setOp("feedback/" + fid, {text, at: new Date().toISOString(), lang: state.lang})])
+    .then(() => { if (state.sheet === "feedback") closeSheet(); toast(L.feedbackSent, true); })
+    .catch(onWriteError));
+}
+
 /* Friends. A request is a document from the person who adds to the person who is added.
    Once each side lists the other, the rules let them read each other's private data. */
 function befriend(id) {
@@ -585,7 +743,7 @@ function removeFriend(id) {
   if (state.invOut[id]) extra.push(delOp("invites/" + state.myId + "_" + id));
   if (state.invIn[id]) extra.push(delOp("invites/" + id + "_" + state.myId));
   changeMe(d => { if (d.friends) delete d.friends[id]; return d; }, extra);
-  if (groupOf(id)) setGroup(id, "");   // a removed friend leaves their group too
+  if (groupsOf(id).length) clearGroups(id);   // a removed friend leaves their group too
 }
 async function addByCode(raw) {
   const L = T[state.lang], m = me();
@@ -675,13 +833,14 @@ function useGps(mode) {
 function wipeMe() {
   const L = T[state.lang], id = state.myId, prof = state.profiles[id];
   if (!prof) return;
-  const extra = [delOp("profiles/" + id), delOp("people/" + id), delOp("codes/" + prof.code)];
+  const extra = [delOp("profiles/" + id), delOp("people/" + id), delOp("codes/" + prof.code), delOp("notes/" + id)];
+  for (const pid of Object.keys((me() || {}).plans || {})) extra.push(delOp("plans/" + planKeyOf(id, pid)));
   for (const k of Object.keys(state.invOut)) extra.push(delOp("invites/" + id + "_" + k));
   for (const k of Object.keys(state.invIn)) extra.push(delOp("invites/" + k + "_" + id));
   writeChain = writeChain.then(() => Backend.commit(extra)
     .then(() => {
-      delete state.profiles[id]; delete state.priv[id];
-      state.pendingMe = null; state.fixedUp = false; state.wipeArmed = false; state.inbox = {};
+      delete state.profiles[id]; delete state.priv[id]; delete state.notes[id];
+      state.pendingMe = null; state.fixedUp = false; state.wipeArmed = false; state.inbox = {}; state.sent = {};
       state.view = "map"; state.planArm = null;
       state.draft = {name: "", color: PALETTE[1], spot: null};
       state.onboardShown = true;

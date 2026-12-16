@@ -21,7 +21,7 @@ function visibleIds() {
     const o = state.people[id];
     if (state.filter === "free") return isFree(o);
     if (state.filter === "near") return !!(m.spot && o.spot && distM(m.spot, o.spot) <= 1000);
-    if (state.filter.startsWith("g:")) return groupOf(id) === state.filter.slice(2);
+    if (state.filter.startsWith("g:")) return inGroup(id, state.filter.slice(2));
     return true;
   });
 }

@@ -11,6 +11,7 @@ function renderChrome() {
   const unread = unreadCount(), inboxBtn = $("inboxBtn");
   inboxBtn.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>${unread ? `<span class="badge">${unread}</span>` : ""}`;
   inboxBtn.setAttribute("aria-label", L.inboxTitle);
+  $("postBtn").setAttribute("aria-label", L.newNote);
   $("langBtn").textContent = LANGS[(LANGS.indexOf(state.lang) + 1) % LANGS.length].toUpperCase();
   $("attrLink").textContent = L.attr;
   $("views").innerHTML = [["map", L.viewMap], ["list", L.viewList], ["plans", L.viewPlans]]
@@ -74,7 +75,7 @@ function listIds() {
     const o = state.people[id];
     if (state.filter === "free") return onMap(id) && isFree(o);
     if (state.filter === "near") return onMap(id) && !!m.spot && distM(m.spot, o.spot) <= 1000;
-    if (state.filter.startsWith("g:")) return groupOf(id) === state.filter.slice(2);
+    if (state.filter.startsWith("g:")) return inGroup(id, state.filter.slice(2));
     return true;
   });
 }
@@ -120,8 +121,8 @@ function groupedRows(ids, row) {
   const L = T[state.lang], names = groupNames();
   if (!names.length) return ids.map(row).join("");
   const section = (title, list) => list.length ? `<div class="panel-sec">${esc(title)}</div>${list.map(row).join("")}` : "";
-  return names.map(g => section(g, ids.filter(id => groupOf(id) === g))).join("")
-    + section(L.noGroup, ids.filter(id => !groupOf(id)));
+  return names.map(g => section(g, ids.filter(id => inGroup(id, g)))).join("")
+    + section(L.noGroup, ids.filter(id => !groupsOf(id).length));
 }
 function plansHTML() {
   const L = T[state.lang], list = planList();
@@ -145,14 +146,69 @@ function planCard(x) {
     ? `<button class="btn small${armed ? " danger" : ""}" type="button" data-act="delPlan" data-id="${esc(x.id)}">${armed ? L.planAsk : L.remove}</button>`
     : `<button class="btn small${going ? " primary" : ""}" type="button" aria-pressed="${going}" data-act="going" data-id="${esc(x.id)}" data-owner="${esc(x.owner)}" data-end="${x.end}">${going ? L.planGoingOn : L.planGoing}</button>`;
   return `<article class="plan"><div class="when">${esc(fmtWhen(x.p))}</div><h3>${esc(x.p.title)}</h3>`
-    + `<p>${esc(L.planOwner(owner) + place)}</p>`
+    + `<p>${esc(L.planOwner(owner) + place + (x.mine ? " · " + L.audShow(audLabel(x.p.aud)) : ""))}</p>`
     + `<div class="foot"><p>${esc(names.length ? L.planGoers(names.join(", ")) : L.planNoGoers)}</p>${action}</div></article>`;
 }
+
+/* Who may see a note or a plan: everyone, only me, the friends picked, or one of our groups. The draft is state.audDraft;
+   the chips live in #audBox and are redrawn in place when one is tapped. */
+function audDraftFrom(a) {
+  return {
+    mode: AUD_MODES.includes(a && a.mode) ? a.mode : "all",
+    people: Array.isArray(a && a.people) ? a.people.slice() : [],
+    group: (a && a.group) || null
+  };
+}
+function audienceHTML() {
+  const L = T[state.lang], d = state.audDraft, m = me();
+  const mutual = friendIds(m).filter(id => isMutual(id)).sort((a, b) => nameOf(a).localeCompare(nameOf(b), LOCALES[state.lang]));
+  const groups = groupNames();
+  const modes = [["all", L.audAll], ["people", L.audPeople], ["group", L.audGroup], ["me", L.audMe]]
+    .map(([k, l]) => `<button type="button" data-aud="${k}" aria-pressed="${d.mode === k}">${esc(l)}</button>`).join("");
+  let more = "";
+  if (d.mode === "people") {
+    more = mutual.length
+      ? `<div class="gchips">${mutual.map(id => `<button type="button" data-audp="${esc(id)}" aria-pressed="${d.people.includes(id)}">${esc(nameOf(id))}</button>`).join("")}</div>`
+      : `<div class="hint">${L.audNoPeople}</div>`;
+  } else if (d.mode === "group") {
+    more = groups.length
+      ? `<div class="gchips">${groups.map(g => `<button type="button" data-audg="${esc(g)}" aria-pressed="${d.group === g}">${esc(g)}</button>`).join("")}</div>`
+      : `<div class="hint">${L.audNoGroup}</div>`;
+  } else if (d.mode === "me") {
+    more = `<div class="hint">${L.audMeHint}</div>`;
+  }
+  return `<div class="gchips">${modes}</div>${more}`;
+}
+function refreshAudience() { const box = $("audBox"); if (box) box.innerHTML = audienceHTML(); }
+/* The draft if it is complete, otherwise null with a message. */
+function audCheck() {
+  const L = T[state.lang], d = state.audDraft;
+  if (d.mode === "people" && !d.people.some(id => isMutual(id))) { toast(L.audNeedPeople); return null; }
+  if (d.mode === "group" && !(d.group && groupNames().includes(d.group))) { toast(L.audNeedGroup); return null; }
+  return d;
+}
+/* An audience in words, for the owner's own plan card. */
+function audLabel(a) {
+  const L = T[state.lang];
+  if (!a || a.mode === "all") return L.audAll;
+  if (a.mode === "me") return L.audMe;
+  if (a.mode === "group") return a.group || L.audAll;
+  const who = (a.people || []).filter(id => isMutual(id)).map(id => nameOf(id));
+  return who.length ? who.join(", ") : L.audMe;
+}
+function setAudMode(mode) { state.audDraft.mode = mode; refreshAudience(); }
+function toggleAudPerson(id) {
+  const d = state.audDraft, i = d.people.indexOf(id);
+  if (i < 0) d.people.push(id); else d.people.splice(i, 1);
+  refreshAudience();
+}
+function setAudGroup(name) { state.audDraft.group = name; refreshAudience(); }
 
 /* Plan form. Days are calendar days on this device; a plan must end after it starts, on the same day. */
 function dayAt(n) { const d = new Date(); d.setDate(d.getDate() + n); return dayKey(d.getTime()); }
 function openPlanForm() {
   const L = T[state.lang], today = dayAt(0);
+  state.audDraft = audDraftFrom(null);   // a new plan starts as "everyone"
   const from = String(Math.min(23, new Date().getHours() + 1)).padStart(2, "0") + ":00";
   openSheet("plan", `<h2>${L.planNew}</h2>
     <label class="lbl" for="plTitle">${L.planTitleLbl}</label>
@@ -167,6 +223,7 @@ function openPlanForm() {
     <input type="time" id="plTo">
     <label class="lbl" for="plPlace">${L.planPlaceLbl}</label>
     <input type="text" id="plPlace" maxlength="40" autocomplete="off" placeholder="${esc(L.planPlacePh)}">
+    <label class="lbl">${L.audLbl}</label><div id="audBox">${audienceHTML()}</div>
     <div class="planfoot"><div class="hint">${L.planHint}</div><button class="btn primary wide" type="button" data-act="savePlan">${L.planSave}</button></div>`);
   syncPlanChips();
 }
@@ -186,9 +243,11 @@ function savePlan() {
   if (!title) return toast(L.planNeedTitle);
   if (!day || !from) return toast(L.planNeedTime);
   if (to && to <= from) return toast(L.planBadEnd);
+  const aud = audCheck();
+  if (!aud) return;
   const p = {title, day, from, to, place};
   if (planEnd(p) <= now()) return toast(L.planPast);
-  if (!addPlan(p)) return toast(L.planLimit(PLAN_LIMIT));
+  if (!addPlan(p, aud)) return toast(L.planLimit(PLAN_LIMIT));
   closeSheet();
   toast(L.planSaved, true);
   renderAll();
@@ -281,9 +340,9 @@ function openFriend(id) {
     ? `<div class="post-card"><div class="note"><span class="tag">${L.msgNew}</span>${inbox.map(x => `<span style="display:block;margin-top:8px;overflow-wrap:anywhere">${esc(x.text)}</span>`).join("")}</div><div class="meta"><span>${L.ago(Math.max(1, Math.round((now() - last.at) / 60000)))}</span><span style="display:flex;gap:6px">${isMutual(id) ? `<button class="btn small" type="button" data-act="replyOpen" data-id="${esc(last.id)}">${L.replyBtn}</button>` : ""}<button class="btn small" type="button" data-act="readMsg" data-id="${esc(id)}">${L.msgRead}</button></span></div></div>`
     : "";
   // Friend group: the group names as chips, "no group", and a field for a new name. Only for people we have added.
-  const gName = groupOf(id);
+  const gList = groupsOf(id);
   const groupSec = linkedTo(m, id)
-    ? section(L.groupLbl, `<div class="gchips">${groupNames().map(g => `<button type="button" data-act="setGroup" data-id="${esc(id)}" data-name="${esc(g)}" aria-pressed="${gName === g}">${esc(g)}</button>`).join("")}<button type="button" data-act="setGroup" data-id="${esc(id)}" data-name="" aria-pressed="${!gName}">${L.noGroup}</button></div><form class="send" id="groupForm" data-id="${esc(id)}"><input type="text" id="groupIn" maxlength="16" autocomplete="off" placeholder="${esc(L.groupPh)}"><button class="btn small" type="submit">${L.groupAdd}</button></form>`)
+    ? section(L.groupLbl, `<div class="gchips">${groupNames().map(g => `<button type="button" data-act="toggleGroup" data-id="${esc(id)}" data-name="${esc(g)}" aria-pressed="${gList.includes(g)}">${esc(g)}</button>`).join("")}<button type="button" data-act="clearGroups" data-id="${esc(id)}" aria-pressed="${!gList.length}">${L.noGroup}</button></div><div class="hint">${esc(L.groupHint)}</div><form class="send" id="groupForm" data-id="${esc(id)}"><input type="text" id="groupIn" maxlength="16" autocomplete="off" placeholder="${esc(L.groupPh)}"><button class="btn small" type="submit">${L.groupAdd}</button></form>`)
     : "";
   const removeRow = `<div class="kickrow"><button class="kick" type="button" data-act="remove" data-id="${esc(id)}">${L.remove}</button></div>`;
   openSheet("friend",`<div class="head${isFree(f) ? " free" : ""}"><div class="av" style="background:${safeColor(f.color)}">${esc(initials(f.name))}</div><div><h2>${esc(f.name || L.unknown)}</h2><div class="sub">${esc(sub)}</div></div></div>${msgCard}${note}${meetSec}${actionsSec}${groupSec}${removeRow}`);
@@ -311,7 +370,16 @@ function openInbox() {
     const read = x.read ? `<span class="tag">${L.msgWasRead}</span>` : `<button class="btn small" type="button" data-act="readOne" data-id="${esc(x.id)}">${L.msgRead}</button>`;
     return `<div class="row"><div><b>${esc(nameOf(x.from))}${x.re ? ` · ${esc(L.replyTag)}` : ""}</b><p>${esc(x.text)}</p><p>${esc(ago)}${x.read ? "" : ` · ${esc(L.msgNew)}`}</p></div><div style="display:flex;gap:6px;flex:none;align-items:center">${reply}${read}</div></div>`;
   };
-  openSheet("inbox", `<h2>${esc(L.inboxTitle)}</h2>` + (list.length ? list.map(row).join("") : `<p class="hint">${esc(L.inboxNone)}</p>`));
+  // Messages we sent: under each, whether the friend has read it yet. The section is left out when we have sent nothing.
+  const sent = liveSent().slice().reverse();
+  const sentRow = x => {
+    const ago = L.ago(Math.max(1, Math.round((now() - x.at) / 60000)));
+    const seen = x.read ? `<span class="tag">${esc(L.sentSeen)}</span>` : esc(L.sentNotSeen);
+    return `<div class="row"><div><b>${esc(L.sentTo(nameOf(x.to)))}${x.re ? ` · ${esc(L.replyTag)}` : ""}</b><p>${esc(x.text)}</p><p>${esc(ago)} · ${seen}</p></div></div>`;
+  };
+  const received = list.length ? list.map(row).join("") : (sent.length ? "" : `<p class="hint">${esc(L.inboxNone)}</p>`);
+  const sentHtml = sent.length ? `<label class="lbl">${esc(L.sentTitle)}</label>` + sent.map(sentRow).join("") : "";
+  openSheet("inbox", `<h2>${esc(L.inboxTitle)}</h2>` + received + sentHtml);
 }
 /* Reply to one received message; the quoted text is that message. */
 function openReply(mid) {
@@ -325,6 +393,16 @@ function openReply(mid) {
     <div class="hint">${L.msgHint}</div>
     <button class="btn primary wide" type="button" data-act="sendReply" data-id="${esc(mid)}">${L.msgSend}</button>`);
   $("replyText").focus();
+}
+
+/* The feedback sheet: a text box for what is missing or would be good. sendFeedback in data.js stores it. */
+function openFeedback() {
+  const L = T[state.lang];
+  openSheet("feedback", `<h2>${esc(L.feedbackTitle)}</h2>
+    <div class="hint" style="margin:0 0 10px">${esc(L.feedbackHint)}</div>
+    <textarea id="fbText" rows="5" maxlength="${FEEDBACK_MAX}" placeholder="${esc(L.feedbackPh)}"></textarea>
+    <button class="btn primary wide" type="button" data-act="sendFeedback">${L.msgSend}</button>`);
+  $("fbText").focus();
 }
 
 function openFriends() {
@@ -349,13 +427,16 @@ function openFriends() {
 function openNote() {
   const L = T[state.lang], m = me() || {}, cur = safeMood(m.mood) || "kahve";
   const can = !!m.sharing;
-  openSheet("note", `<h2>${L.newNote}</h2>
+  // A live note opens with its own audience; otherwise a new note starts as "everyone".
+  state.audDraft = audDraftFrom(hasFresh(m) && state.notes[state.myId] ? state.notes[state.myId].aud : null);
+  openSheet("note",`<h2>${L.newNote}</h2>
     ${can ? "" : `<div class="hint">${L.needShare}</div>`}
     <label class="lbl">${L.mood}</label>
     <div class="moods" id="moodPick">${Object.keys(MOODS).map(k => `<button type="button" data-m="${k}" aria-pressed="${k === cur}">${MOODS[k]} ${L.moods[k]}</button>`).join("")}</div>
     <label class="lbl" for="noteText">${L.noteLbl}</label>
     <textarea id="noteText" rows="3" maxlength="80" placeholder="${esc(L.notePh)}"${can ? "" : " disabled"}>${esc(m.note || "")}</textarea>
     <div class="hint">${L.noteHint}</div>
+    ${can ? `<label class="lbl">${L.audLbl}</label><div id="audBox">${audienceHTML()}</div>` : ""}
     ${can ? `<button class="btn primary wide" type="button" data-act="publish">${L.publish}</button>` : ""}
     ${m.note || m.mood ? `<button class="btn wide" type="button" data-act="clearNote">${L.clearNote}</button>` : ""}`);
 }
@@ -373,6 +454,7 @@ function openMe() {
     <button class="btn wide" type="button" data-act="changeSpot">${L.changeSpot}</button>
     <label class="lbl">${L.yourCode}</label><div class="codebox">${esc(m.code || "")}</div>
     <div class="demo-tag">${L.privacy}</div>
+    <button class="btn wide" type="button" data-act="feedbackOpen">${L.feedbackBtn}</button>
     <button class="btn wide danger" type="button" data-act="wipe">${state.wipeArmed ? L.wipeAsk : L.wipe}</button>`);
 }
 
@@ -397,7 +479,7 @@ function setLang(l) {
 /* Taps and buttons: one delegated handler. */
 document.addEventListener("click", e => {
   if (performance.now() < suppressUntil) return;
-  const el = e.target.closest("[data-act],[data-c],[data-g],[data-m],[data-color],[data-v],[data-open],[data-tm],[data-td],.pin,#shareBtn,#freeBtn,#postBtn,#meBtn,#ptsBtn,#friendsBtn,#inboxBtn,#langBtn,#gpsBtn,#placeCancel,#scrim,#zin,#zout");
+  const el = e.target.closest("[data-act],[data-c],[data-g],[data-m],[data-color],[data-v],[data-open],[data-tm],[data-td],[data-aud],[data-audp],[data-audg],.pin,#shareBtn,#freeBtn,#postBtn,#meBtn,#ptsBtn,#friendsBtn,#inboxBtn,#langBtn,#gpsBtn,#placeCancel,#scrim,#zin,#zout");
   if (!el) return;
   if (el.id === "scrim") return closeSheet();
   if (el.id === "zin") return zoomAt(1.25, V.vw / 2, V.vh / 2);
@@ -419,6 +501,9 @@ document.addEventListener("click", e => {
   if (el.dataset.tm) { $("plFrom").value = el.dataset.tm; return syncPlanChips(); }
   if (el.dataset.td) { $("plDay").value = dayAt(Number(el.dataset.td)); return syncPlanChips(); }
   if (el.dataset.m) { document.querySelectorAll("#moodPick button").forEach(b => b.setAttribute("aria-pressed", String(b === el))); return; }
+  if (el.dataset.aud) return setAudMode(el.dataset.aud);
+  if (el.dataset.audp) return toggleAudPerson(el.dataset.audp);
+  if (el.dataset.audg) return setAudGroup(el.dataset.audg);
   if (el.dataset.color) { document.querySelectorAll("#sheet .pick").forEach(b => b.setAttribute("aria-pressed", String(b === el))); return; }
   if (el.classList.contains("pin")) return el.dataset.id === "me" ? openMe() : openFriend(el.dataset.id);
   const id = el.dataset.id;
@@ -440,15 +525,20 @@ document.addEventListener("click", e => {
     case "sendMsg": { const box = $("msgText"); return sendMessage(id, box ? box.value : ""); }
     case "readMsg": return readMessages(id);
     case "readOne": return readMessage(id);
+    case "feedbackOpen": return openFeedback();
+    case "sendFeedback": { const box = $("fbText"); return sendFeedback(box ? box.value : ""); }
     case "replyOpen": return openReply(id);
     case "sendReply": { const box = $("replyText"), x = state.inbox[id]; return x && sendReply(x.from, id, box ? box.value : ""); }
-    case "setGroup": return setGroup(id, el.dataset.name);
+    case "toggleGroup": return toggleGroup(id, el.dataset.name);
+    case "clearGroups": return clearGroups(id);
     case "remove": removeFriend(id); return state.sheet === "friend" ? closeSheet() : openFriends();
     case "accept": befriend(id); toast(T[state.lang].nowMutual(nameOf(id)), true); return state.sheet === "friends" ? openFriends() : undefined;
     case "publish": {
       const L = T[state.lang], m = me(), pick = document.querySelector("#moodPick [aria-pressed='true']");
       if (!m || !m.sharing) return toast(L.needShare);
-      publishNote($("noteText").value, pick ? pick.dataset.m : null);
+      const aud = audCheck();
+      if (!aud) return;
+      publishNote($("noteText").value, pick ? pick.dataset.m : null, aud);
       return closeSheet();
     }
     case "clearNote": clearNote(); return closeSheet();
@@ -478,7 +568,7 @@ document.addEventListener("submit", e => {
     e.preventDefault();
     const box = $("groupIn"), name = box ? box.value.trim().slice(0, 16) : "";
     if (box) box.blur();   // so the sheet may redraw with the new group
-    if (name) setGroup(e.target.dataset.id, name);
+    if (name) addGroup(e.target.dataset.id, name);
     return;
   }
   if (e.target.id !== "addForm") return;

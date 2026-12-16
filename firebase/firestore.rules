@@ -6,6 +6,14 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // The viewer is in the owner's group of that name. groups/<owner> maps each friend to a list of group names; an entry
+    // written before lists existed is one name as a string, and both count.
+    function inGroup(owner, groupName) {
+      return request.auth.uid in get(/databases/$(database)/documents/groups/$(owner)).data.of
+        && (get(/databases/$(database)/documents/groups/$(owner)).data.of[request.auth.uid] == groupName
+          || groupName in get(/databases/$(database)/documents/groups/$(owner)).data.of[request.auth.uid]);
+    }
+
     // Profile: name, colour and friend code. Any signed-in visitor can read one by its id. Nobody can list them.
     match /profiles/{uid} {
       allow get: if signedIn();
@@ -27,8 +35,8 @@ service cloud.firestore {
       allow delete: if signedIn() && resource.data.uid == request.auth.uid;
     }
 
-    // Private data: location, Free Now, note, friends and meetings.
-    // Only the owner and mutual friends can read it (each side has the other in its friends map).
+    // Private data: location, Free Now, friends, meetings and an index of our plans (ids and end times only). The note
+    // is in notes/ and the plan details are in plans/. Only the owner and mutual friends can read this document.
     match /people/{uid} {
       allow get: if signedIn() && (
         request.auth.uid == uid ||
@@ -37,10 +45,7 @@ service cloud.firestore {
       );
       allow create, update: if signedIn()
         && request.auth.uid == uid
-        && request.resource.data.sharing is bool
-        && (request.resource.data.note == null || (request.resource.data.note is string && request.resource.data.note.size() <= 80))
-        && (request.resource.data.note == null || request.resource.data.sharing == true)
-        && (request.resource.data.mood == null || request.resource.data.sharing == true);
+        && request.resource.data.sharing is bool;
       allow delete: if signedIn() && request.auth.uid == uid;
     }
 
@@ -59,10 +64,11 @@ service cloud.firestore {
 
     // Messages to a friend. An ordinary message is sent after you joined their Free Now ("Tulen"); a reply is sent to a
     // message you received in the last 24 hours. Both need a mutual friendship. The receiver can mark a message read and
-    // clear it; nobody else can see it.
+    // clear it. The sender can list the messages they sent, so the app can show whether each one has been read. Nobody
+    // else can see a message.
     match /messages/{messageId} {
       allow get: if signedIn() && (request.auth.uid == resource.data.from || request.auth.uid == resource.data.to);
-      allow list: if signedIn() && request.auth.uid == resource.data.to;
+      allow list: if signedIn() && (request.auth.uid == resource.data.to || request.auth.uid == resource.data.from);
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly(['from', 'to', 'text', 'at', 'read', 're'])
         && request.resource.data.read == false
@@ -87,7 +93,12 @@ service cloud.firestore {
       allow update: if signedIn() && request.auth.uid == resource.data.to
         && request.resource.data.read == true
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
-      allow delete: if signedIn() && request.auth.uid == resource.data.to;
+      // The receiver may clear a message at any time. The sender may clear their own only after it has expired (24 hours),
+      // so the app can remove old messages from both sides.
+      allow delete: if signedIn() && (
+        request.auth.uid == resource.data.to
+        || (request.auth.uid == resource.data.from && resource.data.at + 86400000 < request.time.toMillis())
+      );
     }
 
     // Friend groups: which friend is in which group. Only the owner can read or write it.
@@ -100,28 +111,90 @@ service cloud.firestore {
       allow delete: if signedIn() && request.auth.uid == uid;
     }
 
-    // Who is going to a plan. Readable by the owner and the owner's mutual friends, so people who are not our friends can
-    // be named as well. A joiner changes only their own entry in going, and only while a mutual friend of the owner.
+    // Note: one per person, with its audience "aud" (mode: all | me | people | group). Only the owner writes it. A mutual
+    // friend reads it while the owner shares a location and the audience includes them: everyone ("all"), the listed
+    // people ("people"), or members of the owner's group of that name ("group"). "me" is the owner only. Where there is no
+    // note, a friend gets an empty result, which is allowed.
+    match /notes/{uid} {
+      allow get: if signedIn() && (
+        request.auth.uid == uid ||
+        (
+          get(/databases/$(database)/documents/people/$(uid)).data.sharing == true &&
+          request.auth.uid in get(/databases/$(database)/documents/people/$(uid)).data.friends &&
+          uid in get(/databases/$(database)/documents/people/$(request.auth.uid)).data.friends &&
+          (
+            resource == null ||
+            resource.data.aud.mode == 'all' ||
+            (resource.data.aud.mode == 'people' && request.auth.uid in resource.data.aud.people) ||
+            (resource.data.aud.mode == 'group' && inGroup(uid, resource.data.aud.group))
+          )
+        )
+      );
+      allow create, update: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['note', 'mood', 'noteAt', 'aud'])
+        && (request.resource.data.note == null || (request.resource.data.note is string && request.resource.data.note.size() <= 80))
+        && request.resource.data.noteAt is number
+        && request.resource.data.aud.mode in ['all', 'me', 'people', 'group'];
+      allow delete: if signedIn() && request.auth.uid == uid;
+    }
+
+    // Plan details, its audience "aud" (same modes as a note) and who is going. The owner writes it. The owner and the
+    // mutual friends whom the audience includes can read it; a plan without "aud" counts as "all". A joiner changes only
+    // their own entry in going. Nobody else can change it.
     match /plans/{planKey} {
       allow get: if signedIn() && (
+        resource == null ||
         request.auth.uid == resource.data.owner ||
-        (request.auth.uid in get(/databases/$(database)/documents/people/$(resource.data.owner)).data.friends &&
-         resource.data.owner in get(/databases/$(database)/documents/people/$(request.auth.uid)).data.friends)
+        (
+          request.auth.uid in get(/databases/$(database)/documents/people/$(resource.data.owner)).data.friends &&
+          resource.data.owner in get(/databases/$(database)/documents/people/$(request.auth.uid)).data.friends &&
+          (
+            !('aud' in resource.data) ||
+            resource.data.aud.mode == 'all' ||
+            (resource.data.aud.mode == 'people' && request.auth.uid in resource.data.aud.people) ||
+            (resource.data.aud.mode == 'group' && inGroup(resource.data.owner, resource.data.aud.group))
+          )
+        )
       );
       allow create: if signedIn()
         && request.resource.data.owner == request.auth.uid
-        && request.resource.data.keys().hasOnly(['owner', 'going'])
-        && request.resource.data.going.size() == 0;
+        && request.resource.data.keys().hasOnly(['owner', 'going', 'title', 'day', 'from', 'to', 'place', 'at', 'aud'])
+        && request.resource.data.going.size() == 0
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 40
+        && request.resource.data.aud.mode in ['all', 'me', 'people', 'group'];
       allow update: if signedIn()
         && request.resource.data.owner == resource.data.owner
-        && request.resource.data.keys().hasOnly(['owner', 'going'])
+        && request.resource.data.keys().hasOnly(['owner', 'going', 'title', 'day', 'from', 'to', 'place', 'at', 'aud'])
         && (
           request.auth.uid == resource.data.owner ||
-          (request.resource.data.going.diff(resource.data.going).affectedKeys().hasOnly([request.auth.uid])
-           && request.auth.uid in get(/databases/$(database)/documents/people/$(resource.data.owner)).data.friends
-           && resource.data.owner in get(/databases/$(database)/documents/people/$(request.auth.uid)).data.friends)
+          (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['going'])
+            && request.resource.data.going.diff(resource.data.going).affectedKeys().hasOnly([request.auth.uid])
+            && request.auth.uid in get(/databases/$(database)/documents/people/$(resource.data.owner)).data.friends
+            && resource.data.owner in get(/databases/$(database)/documents/people/$(request.auth.uid)).data.friends
+            && (
+              !('aud' in resource.data) ||
+              resource.data.aud.mode == 'all' ||
+              (resource.data.aud.mode == 'people' && request.auth.uid in resource.data.aud.people) ||
+              (resource.data.aud.mode == 'group' && inGroup(resource.data.owner, resource.data.aud.group))
+            )
+          )
         );
       allow delete: if signedIn() && (resource == null || request.auth.uid == resource.data.owner);
+    }
+
+    // Feedback from users: anyone signed in can add one. The app never reads, changes or deletes it; the owner reads it
+    // in the Firebase console. A feedback text holds no name and no id.
+    match /feedback/{feedbackId} {
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['text', 'at', 'lang'])
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 500
+        && request.resource.data.at is string
+        && request.resource.data.lang in ['fi', 'tr', 'en'];
     }
   }
 }
