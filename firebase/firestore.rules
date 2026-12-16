@@ -65,7 +65,8 @@ service cloud.firestore {
     // Messages to a friend. An ordinary message is sent after you joined their Free Now ("Tulen"); a reply is sent to a
     // message you received in the last 24 hours. Both need a mutual friendship. The receiver can mark a message read and
     // clear it. The sender can list the messages they sent, so the app can show whether each one has been read. Nobody
-    // else can see a message.
+    // else can see a message. A message's send time may be at most 5 minutes ahead of the server clock,
+    // so a message cannot be kept alive past its 24 hours.
     match /messages/{messageId} {
       allow get: if signedIn() && (request.auth.uid == resource.data.from || request.auth.uid == resource.data.to);
       allow list: if signedIn() && (request.auth.uid == resource.data.to || request.auth.uid == resource.data.from);
@@ -78,6 +79,7 @@ service cloud.firestore {
         && request.resource.data.text.size() > 0
         && request.resource.data.text.size() <= 200
         && request.resource.data.at is number
+        && request.resource.data.at <= request.time.toMillis() + 300000
         && request.auth.uid in get(/databases/$(database)/documents/people/$(request.resource.data.to)).data.friends
         && request.resource.data.to in get(/databases/$(database)/documents/people/$(request.auth.uid)).data.friends
         && (
