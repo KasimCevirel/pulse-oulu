@@ -85,6 +85,27 @@ input[type=date],input[type=time]{width:100%;border:1px solid var(--line);backgr
 .kickrow{display:flex;justify-content:center;margin-top:16px}
 .kick{background:none;color:var(--accent);font-weight:700;font-size:14px;min-height:44px;padding:0 16px;border-radius:12px}
 
+/* Profile: the language and theme choices, drawn like the view switch. */
+.seg{display:flex;gap:4px;padding:3px;border-radius:999px;background:var(--surface-2)}
+.seg button{flex:1;min-width:0;height:34px;padding:0 8px;border-radius:999px;font-size:14px;font-weight:700;color:var(--muted);white-space:nowrap}
+.seg button[aria-pressed="true"]{background:var(--fg);color:var(--surface)}
+
+/* Empty map: a card that says what to do first, above the dock. */
+.emptycard{position:absolute;left:12px;width:min(420px,calc(100% - 80px));bottom:calc(112px + env(safe-area-inset-bottom,0px));z-index:4;background:var(--surface);border-radius:18px;padding:14px 16px;box-shadow:0 8px 24px -10px var(--shadow)}
+.emptycard b{display:block;font-family:var(--f-display);font-size:17px;font-weight:800}
+.emptycard p{margin:4px 0 10px;font-size:14px;color:var(--muted)}
+
+/* The invite link button under the code box. */
+.sharerow{margin-top:8px}
+
+/* Readability: hints and small text a little larger; the muted text is darker in the light theme. */
+:root{--muted:#4D5B68;--label:#55636F}
+.hint{font-size:13.5px}
+.row p{font-size:13px}
+.count{font-size:13px}
+.dock small{font-size:12.5px}
+.demo-tag{font-size:12.5px}
+
 /* Small screens: the friend count moves under the filter chips, so the last chip is no longer cut off by it. */
 @media (max-width:520px){.circles{flex-wrap:wrap}.circles .count{flex:0 0 100%;margin-top:0;line-height:1.4;padding:0 2px}}
 

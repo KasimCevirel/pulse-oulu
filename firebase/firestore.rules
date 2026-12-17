@@ -107,9 +107,10 @@ service cloud.firestore {
     match /groups/{uid} {
       allow get: if signedIn() && request.auth.uid == uid;
       allow create, update: if signedIn() && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['of'])
+        && request.resource.data.keys().hasOnly(['of', 'names'])
         && request.resource.data.of is map
-        && request.resource.data.of.size() <= 200;
+        && request.resource.data.of.size() <= 200
+        && (!('names' in request.resource.data) || (request.resource.data.names is list && request.resource.data.names.size() <= 50));
       allow delete: if signedIn() && request.auth.uid == uid;
     }
 

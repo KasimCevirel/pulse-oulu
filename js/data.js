@@ -46,6 +46,7 @@ const state = {
   sheet: null, wipeArmed: false,
   inbox: {},          // messages to us: id -> {from, to, text, at, read}; see the messages section below
   sent: {},           // messages we sent: id -> {from, to, text, at, read}; read is set by the receiver
+  groupList: [],      // names of our groups; a group stays while it has no friends (groups/<uid>.names)
   groups: {},         // our friend groups: friend id -> list of group names (groups/<uid>); an older entry is one name as a string
   planDocs: {},       // plan key -> {owner, going, title, day, from, to, place, at, aud} (plans/<key>)
   notes: {},          // owner id -> {note, mood, noteAt, aud} (notes/<uid>); a missing or denied note means none for us
@@ -175,6 +176,9 @@ function afterLoad() {
     if (!state.onboardShown) { state.onboardShown = true; openOnboard(); }
     return;
   }
+  // A friend's invite link waits for the profile; then the friends sheet opens with its code already filled in.
+  const pending = takeInvite();
+  if (pending) { openFriends(); const box = $("codeIn"); if (box) box.value = pending; toast(T[state.lang].inviteReady, true); }
   // Once per visit: hidden means no spot; plans and going marks that have run out are removed. Notes: see pruneOwnNote.
   if (!state.fixedUp) {
     state.fixedUp = true;
@@ -554,6 +558,7 @@ function ensureOthers(ids) {
 function listenGroups() {
   Backend.watchDoc("groups/" + state.myId, s => {
     state.groups = (s.exists && s.data && s.data.of) || {};
+    state.groupList = (s.exists && s.data && Array.isArray(s.data.names)) ? s.data.names.map(String) : [];
     renderAll();
   }, () => setTimeout(listenGroups, RETRY_MS));
 }
@@ -565,7 +570,7 @@ const inGroup = (id, name) => groupsOf(id).includes(name);
 function groupNames() {
   const m = me();
   if (!m) return [];
-  return [...new Set(friendIds(m).flatMap(groupsOf).filter(Boolean))].sort((a, b) => a.localeCompare(b, LOCALES[state.lang]));
+  return [...new Set([...state.groupList, ...friendIds(m).flatMap(groupsOf)].filter(Boolean))].sort((a, b) => a.localeCompare(b, LOCALES[state.lang]));
 }
 /* Writes the whole groups/<uid> document. Every friend's list is kept, with older single names turned into lists; the friend we
    change gets the list that fn returns. Writes queue in writeChain, so fn always sees the list that was saved last. */
@@ -577,14 +582,28 @@ function editGroups(id, fn) {
     for (const k of Object.keys(state.groups || {})) if (groupsOf(k).length) of[k] = groupsOf(k);
     const next = [...new Set(fn(groupsOf(id)).map(s => String(s || "").trim().slice(0, 16)).filter(Boolean))];
     if (next.length) of[id] = next; else delete of[id];
-    return Backend.commit([setOp("groups/" + state.myId, {of})])
-      .then(() => { state.groups = of; renderAll(); toast(L.groupSaved, true); })
+    const names = [...new Set([...state.groupList, ...next])].slice(-50);
+    return Backend.commit([setOp("groups/" + state.myId, {of, names})])
+      .then(() => { state.groups = of; state.groupList = names; renderAll(); toast(L.groupSaved, true); })
       .catch(onWriteError);
   });
 }
 const toggleGroup = (id, name) => editGroups(id, list => list.includes(name) ? list.filter(g => g !== name) : [...list, name]);
 const addGroup = (id, name) => editGroups(id, list => [...list, name]);
 const clearGroups = id => editGroups(id, () => []);
+/* Deletes a group for everyone: it leaves every friend's list and the list of names. */
+function deleteGroup(name) {
+  const L = T[state.lang];
+  if (!me()) return;
+  writeChain = writeChain.then(() => {
+    const of = {};
+    for (const k of Object.keys(state.groups || {})) { const list = groupsOf(k).filter(g => g !== name); if (list.length) of[k] = list; }
+    const names = state.groupList.filter(g => g !== name);
+    return Backend.commit([setOp("groups/" + state.myId, {of, names})])
+      .then(() => { state.groups = of; state.groupList = names; if (state.filter === "g:" + name) state.filter = "all"; renderAll(); toast(L.groupDeleted, true); })
+      .catch(onWriteError);
+  });
+}
 
 /* Katıl on a free friend: the joiner writes into their own document, joinFree: friend id -> that friend's free time.
    A join counts only while that same free time lasts, so an old join stops counting once the friend is free again. */
