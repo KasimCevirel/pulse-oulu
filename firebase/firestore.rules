@@ -14,6 +14,41 @@ service cloud.firestore {
           || groupName in get(/databases/$(database)/documents/groups/$(owner)).data.of[request.auth.uid]);
     }
 
+    // The viewer is in one of the owner's groups named in the list. Used by audiences that pick several groups.
+    function inAnyGroup(owner, names) {
+      return request.auth.uid in get(/databases/$(database)/documents/groups/$(owner)).data.of
+        && (
+          (get(/databases/$(database)/documents/groups/$(owner)).data.of[request.auth.uid] is list
+            && get(/databases/$(database)/documents/groups/$(owner)).data.of[request.auth.uid].hasAny(names))
+          ||
+          (get(/databases/$(database)/documents/groups/$(owner)).data.of[request.auth.uid] is string
+            && get(/databases/$(database)/documents/groups/$(owner)).data.of[request.auth.uid] in names)
+        );
+    }
+
+    // Whether an audience lets the viewer see the owner's note or plan: everyone ("all"), the people listed ("people"), the
+    // owner's group of that name ("group"), or the people listed or the owner's groups named ("custom"). "me" is the owner only.
+    function audAllows(owner, aud) {
+      return aud.mode == 'all'
+        || (aud.mode == 'people' && request.auth.uid in aud.people)
+        || (aud.mode == 'group' && inGroup(owner, aud.group))
+        || (aud.mode == 'custom' && (request.auth.uid in aud.people || inAnyGroup(owner, aud.groups)));
+    }
+
+    // A share's copy matches the plan it comes from, the owner allowed sharing, and the sharer could see the plan. One read
+    // of the plan covers all of it, so the rule stays within Firestore's limit on reads per request.
+    function shareCopyOk(plan, data) {
+      return plan.reshare == true
+        && plan.owner == data.owner
+        && plan.until == data.until
+        && plan.title == data.title
+        && plan.day == data.day
+        && plan.from == data.start
+        && plan.to == data.toTime
+        && plan.place == data.place
+        && audAllows(data.owner, plan.aud);
+    }
+
     // Profile: name, colour and friend code. Any signed-in visitor can read one by its id. Nobody can list them.
     match /profiles/{uid} {
       allow get: if signedIn();
@@ -103,7 +138,8 @@ service cloud.firestore {
       );
     }
 
-    // Friend groups: which friend is in which group. Only the owner can read or write it.
+    // Friend groups: which friend is in which group, and the list of group names (kept while a group has no friends).
+    // Only the owner can read or write it.
     match /groups/{uid} {
       allow get: if signedIn() && request.auth.uid == uid;
       allow create, update: if signedIn() && request.auth.uid == uid
@@ -114,10 +150,9 @@ service cloud.firestore {
       allow delete: if signedIn() && request.auth.uid == uid;
     }
 
-    // Note: one per person, with its audience "aud" (mode: all | me | people | group). Only the owner writes it. A mutual
-    // friend reads it while the owner shares a location and the audience includes them: everyone ("all"), the listed
-    // people ("people"), or members of the owner's group of that name ("group"). "me" is the owner only. Where there is no
-    // note, a friend gets an empty result, which is allowed.
+    // Note: one per person, with its audience "aud" (mode: all | me | people | group | custom). Only the owner writes it. A
+    // mutual friend reads it while the owner shares a location and the audience includes them (see audAllows). "me" is the
+    // owner only. Where there is no note, a friend gets an empty result, which is allowed.
     match /notes/{uid} {
       allow get: if signedIn() && (
         request.auth.uid == uid ||
@@ -127,9 +162,7 @@ service cloud.firestore {
           uid in get(/databases/$(database)/documents/people/$(request.auth.uid)).data.friends &&
           (
             resource == null ||
-            resource.data.aud.mode == 'all' ||
-            (resource.data.aud.mode == 'people' && request.auth.uid in resource.data.aud.people) ||
-            (resource.data.aud.mode == 'group' && inGroup(uid, resource.data.aud.group))
+            audAllows(uid, resource.data.aud)
           )
         )
       );
@@ -138,13 +171,15 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['note', 'mood', 'noteAt', 'aud'])
         && (request.resource.data.note == null || (request.resource.data.note is string && request.resource.data.note.size() <= 80))
         && request.resource.data.noteAt is number
-        && request.resource.data.aud.mode in ['all', 'me', 'people', 'group'];
+        && request.resource.data.aud.mode in ['all', 'me', 'people', 'group', 'custom']
+        && (request.resource.data.aud.mode != 'custom' || (request.resource.data.aud.people is list && request.resource.data.aud.groups is list));
       allow delete: if signedIn() && request.auth.uid == uid;
     }
 
     // Plan details, its audience "aud" (same modes as a note) and who is going. The owner writes it. The owner and the
-    // mutual friends whom the audience includes can read it; a plan without "aud" counts as "all". A joiner changes only
-    // their own entry in going. Nobody else can change it.
+    // mutual friends whom the audience includes can read it; a plan without "aud" counts as "all". A friend whom a friend of
+    // the owner passed the plan on to can read it too, while that share lasts (see shares/). A joiner changes only their own
+    // entry in going. Nobody else can change it. "reshare" says whether friends may pass the plan on; "until" is when it ends.
     match /plans/{planKey} {
       allow get: if signedIn() && (
         resource == null ||
@@ -152,40 +187,68 @@ service cloud.firestore {
         (
           request.auth.uid in get(/databases/$(database)/documents/people/$(resource.data.owner)).data.friends &&
           resource.data.owner in get(/databases/$(database)/documents/people/$(request.auth.uid)).data.friends &&
-          (
-            !('aud' in resource.data) ||
-            resource.data.aud.mode == 'all' ||
-            (resource.data.aud.mode == 'people' && request.auth.uid in resource.data.aud.people) ||
-            (resource.data.aud.mode == 'group' && inGroup(resource.data.owner, resource.data.aud.group))
-          )
-        )
+          (!('aud' in resource.data) || audAllows(resource.data.owner, resource.data.aud))
+        ) ||
+        get(/databases/$(database)/documents/shares/$(planKey + '_' + request.auth.uid)).data.until > request.time.toMillis()
       );
       allow create: if signedIn()
         && request.resource.data.owner == request.auth.uid
-        && request.resource.data.keys().hasOnly(['owner', 'going', 'title', 'day', 'from', 'to', 'place', 'at', 'aud'])
+        && request.resource.data.keys().hasOnly(['owner', 'going', 'title', 'day', 'from', 'to', 'place', 'at', 'aud', 'reshare', 'until'])
         && request.resource.data.going.size() == 0
         && request.resource.data.title is string
         && request.resource.data.title.size() <= 40
-        && request.resource.data.aud.mode in ['all', 'me', 'people', 'group'];
+        && request.resource.data.aud.mode in ['all', 'me', 'people', 'group', 'custom']
+        && (request.resource.data.aud.mode != 'custom' || (request.resource.data.aud.people is list && request.resource.data.aud.groups is list))
+        && (!('reshare' in request.resource.data) || request.resource.data.reshare is bool)
+        && (!('until' in request.resource.data) || request.resource.data.until is number);
       allow update: if signedIn()
         && request.resource.data.owner == resource.data.owner
-        && request.resource.data.keys().hasOnly(['owner', 'going', 'title', 'day', 'from', 'to', 'place', 'at', 'aud'])
+        && request.resource.data.keys().hasOnly(['owner', 'going', 'title', 'day', 'from', 'to', 'place', 'at', 'aud', 'reshare', 'until'])
         && (
           request.auth.uid == resource.data.owner ||
           (
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['going'])
             && request.resource.data.going.diff(resource.data.going).affectedKeys().hasOnly([request.auth.uid])
-            && request.auth.uid in get(/databases/$(database)/documents/people/$(resource.data.owner)).data.friends
-            && resource.data.owner in get(/databases/$(database)/documents/people/$(request.auth.uid)).data.friends
             && (
-              !('aud' in resource.data) ||
-              resource.data.aud.mode == 'all' ||
-              (resource.data.aud.mode == 'people' && request.auth.uid in resource.data.aud.people) ||
-              (resource.data.aud.mode == 'group' && inGroup(resource.data.owner, resource.data.aud.group))
+              (
+                request.auth.uid in get(/databases/$(database)/documents/people/$(resource.data.owner)).data.friends &&
+                resource.data.owner in get(/databases/$(database)/documents/people/$(request.auth.uid)).data.friends &&
+                (!('aud' in resource.data) || audAllows(resource.data.owner, resource.data.aud))
+              ) ||
+              get(/databases/$(database)/documents/shares/$(planKey + '_' + request.auth.uid)).data.until > request.time.toMillis()
             )
           )
         );
       allow delete: if signedIn() && (resource == null || request.auth.uid == resource.data.owner);
+    }
+
+    // A plan that a friend of its owner passes on to one of their own friends ("shares"). The copy holds the plan's details,
+    // so the receiver need not see the owner's data. It works only where the owner allowed sharing ("reshare"), the sharer
+    // could see the plan, and the receiver is the sharer's friend. It ends with the plan ("until"). The sharer, the receiver
+    // and the owner can read it. The owner removes it with the plan, the sharer can withdraw it, and the receiver can remove
+    // it at any time.
+    match /shares/{shareId} {
+      allow get: if signedIn() && (
+        request.auth.uid == resource.data.to || request.auth.uid == resource.data.by || request.auth.uid == resource.data.owner
+      );
+      allow list: if signedIn() && (
+        request.auth.uid == resource.data.to || request.auth.uid == resource.data.by || request.auth.uid == resource.data.owner
+      );
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['by', 'to', 'owner', 'plan', 'planId', 'title', 'day', 'start', 'toTime', 'place', 'until', 'createdAt'])
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.to != request.auth.uid
+        && request.resource.data.by != request.resource.data.owner
+        && shareId == request.resource.data.plan + '_' + request.resource.data.to
+        && request.resource.data.plan == request.resource.data.owner + '_' + request.resource.data.planId
+        && shareCopyOk(get(/databases/$(database)/documents/plans/$(request.resource.data.plan)).data, request.resource.data)
+        && request.resource.data.by in get(/databases/$(database)/documents/people/$(request.resource.data.owner)).data.friends
+        && request.resource.data.owner in get(/databases/$(database)/documents/people/$(request.resource.data.by)).data.friends
+        && request.resource.data.to in get(/databases/$(database)/documents/people/$(request.resource.data.by)).data.friends
+        && request.auth.uid in get(/databases/$(database)/documents/people/$(request.resource.data.to)).data.friends;
+      allow delete: if signedIn() && (
+        request.auth.uid == resource.data.owner || request.auth.uid == resource.data.by || request.auth.uid == resource.data.to
+      );
     }
 
     // Feedback from users: anyone signed in can add one. The app never reads, changes or deletes it; the owner reads it

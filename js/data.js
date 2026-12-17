@@ -48,6 +48,8 @@ const state = {
   sent: {},           // messages we sent: id -> {from, to, text, at, read}; read is set by the receiver
   groupList: [],      // names of our groups; a group stays while it has no friends (groups/<uid>.names)
   groups: {},         // our friend groups: friend id -> list of group names (groups/<uid>); an older entry is one name as a string
+  shares: {},         // plans friends passed on to us (shares/, sent to us): share id -> the copy of the plan
+  sharesOut: {},      // shares of our own plans, passed on by friends (shares/, we are the owner)
   planDocs: {},       // plan key -> {owner, going, title, day, from, to, place, at, aud} (plans/<key>)
   notes: {},          // owner id -> {note, mood, noteAt, aud} (notes/<uid>); a missing or denied note means none for us
   audDraft: {mode: "all", people: [], group: null},   // the audience picked in the note or plan form (ui.js)
@@ -120,6 +122,8 @@ function startLive() {
   watchSelf("invOut", fail => Backend.watchQuery("invites", "from", id, rows => { onInvites("out", rows); selfOk("invOut"); }, fail));
   listenInbox();
   listenSent();
+  listenShares();
+  listenSharesOut();
   listenGroups();
   ensureNoteWatchers();
   setInterval(retryDeniedAll, DENIED_MS);
@@ -337,7 +341,7 @@ function toggleFree() {
    rules allow (firebase/firestore.rules): we are mutual friends, the owner shares a location, and the audience includes us.
    A refused listener is not retried until something changes (see retryDenied) or the next refresh. */
 const NO_NOTE = {note: null, mood: null, noteAt: 0};
-const AUD_MODES = ["all", "me", "people", "group"];
+const AUD_MODES = ["all", "me", "people", "group", "custom"];
 const noteWatch = {};    // owner id -> unsubscribe; null while starting; "denied" while the rules refuse us
 const noteOf = id => {
   const n = state.notes[id];
@@ -346,10 +350,13 @@ const noteOf = id => {
 /* An audience as it is stored: the mode, the friends it names (mutual friends only) and the group name. */
 function cleanAud(a) {
   const mode = AUD_MODES.includes(a && a.mode) ? a.mode : "all";
+  const people = Array.isArray(a && a.people) ? a.people.filter(id => isMutual(id)) : [];
+  const groups = Array.isArray(a && a.groups) ? a.groups.map(g => String(g).trim().slice(0, 16)).filter(Boolean).slice(0, 20) : [];
   return {
     mode,
-    people: mode === "people" ? (a.people || []).filter(id => isMutual(id)) : [],
-    group: mode === "group" ? ((a && a.group) || null) : null
+    people: mode === "people" || mode === "custom" ? people : [],
+    group: mode === "group" ? ((a && a.group) || null) : null,
+    groups: mode === "custom" ? groups : []
   };
 }
 function publishNote(text, mood, aud) {
@@ -436,16 +443,62 @@ const liveRsvp = rsvp => {
   return out;
 };
 /* A plan: its details and audience go to plans/<key>; our private document keeps only its id and end time. */
-function addPlan(p, aud) {
+function addPlan(p, aud, reshare) {
   const m = me();
   if (!m || Object.keys(livePlans(m.plans)).length >= PLAN_LIMIT) return null;
   const id = "p" + now().toString(36) + Math.random().toString(36).slice(2, 7);
-  const details = Object.assign({}, p, {owner: state.myId, going: {}, at: now(), aud: cleanAud(aud)});
+  const details = Object.assign({}, p, {owner: state.myId, going: {}, at: now(), aud: cleanAud(aud), reshare: !!reshare, until: planEnd(p)});
   changeMe(d => { d.plans = Object.assign({}, d.plans, {[id]: {end: planEnd(p)}}); return d; }, [setOp("plans/" + planKeyOf(state.myId, id), details)]);
   return id;
 }
+/* Removing a plan also withdraws the copies we passed on, so they stop showing for the friends they reached. */
 function removePlan(id) {
-  changeMe(d => { if (d.plans) delete d.plans[id]; return d; }, [delOp("plans/" + planKeyOf(state.myId, id))]);
+  const key = planKeyOf(state.myId, id);
+  const gone = Object.keys(state.sharesOut || {}).filter(sid => state.sharesOut[sid].plan === key).map(sid => delOp("shares/" + sid));
+  changeMe(d => { if (d.plans) delete d.plans[id]; return d; }, [delOp("plans/" + key), ...gone]);
+}
+/* Plans friends passed on to us: copies in shares/ that are sent to us. A copy ends with its plan. */
+function listenShares() {
+  Backend.watchQuery("shares", "to", state.myId, rows => {
+    state.shares = {};
+    for (const r of rows) state.shares[r.id] = r.data;
+    renderAll();
+    ensurePlanWatchers();
+  }, () => setTimeout(listenShares, RETRY_MS));
+}
+/* The copies of our own plans that friends passed on; we withdraw them when we remove the plan. */
+function listenSharesOut() {
+  Backend.watchQuery("shares", "owner", state.myId, rows => {
+    state.sharesOut = {};
+    for (const r of rows) state.sharesOut[r.id] = r.data;
+  }, () => setTimeout(listenSharesOut, RETRY_MS));
+}
+/* The copies we received, as plan cards. Their owner and the friend who passed them on may not be our friends, so their
+   names come from profiles (see ensureOthers). */
+function sharedPlans() {
+  const t = now(), out = [];
+  for (const sid of Object.keys(state.shares || {})) {
+    const s = state.shares[sid];
+    if (!s || !(s.until > t)) continue;
+    ensureOthers([s.owner, s.by]);
+    out.push({id: s.planId, owner: s.owner, mine: false, shared: true, sharedBy: s.by,
+      p: {title: s.title, day: s.day, from: s.start, to: s.toTime, place: s.place, reshare: false},
+      end: s.until, going: goingIds(s.planId, s.owner)});
+  }
+  return out;
+}
+/* Passes one of the owner's plans on to some of our friends (ids). Each copy holds the plan's details and ends with it. */
+function sharePlan(x, ids) {
+  const L = T[state.lang];
+  if (!me() || x.mine || !x.p.reshare || !ids.length) return;
+  const key = planKeyOf(x.owner, x.id);
+  const ops = ids.map(to => setOp("shares/" + key + "_" + to, {
+    by: state.myId, to, owner: x.owner, plan: key, planId: x.id, title: x.p.title, day: x.p.day,
+    start: x.p.from, toTime: x.p.to || null, place: x.p.place || null, until: x.end, createdAt: now()
+  }));
+  writeChain = writeChain.then(() => Backend.commit(ops)
+    .then(() => toast(L.planShareDone, true))
+    .catch(onWriteError));
 }
 function toggleGoing(id, owner, end) {
   const m = me(), L = T[state.lang];
@@ -477,6 +530,9 @@ function planList() {
       out.push({id, owner, mine: owner === state.myId, p: doc, end: planEnd(plans[id]), going: goingIds(id, owner)});
     }
   }
+  // Plans passed on to us are added; a plan we can also see through a friend is listed once.
+  const seen = new Set(out.map(x => x.owner + "_" + x.id));
+  for (const s of sharedPlans()) if (!seen.has(s.owner + "_" + s.id)) out.push(s);
   return out.sort((a, b) => (a.p.day + "T" + a.p.from).localeCompare(b.p.day + "T" + b.p.from));
 }
 /* Who is going, from the plan's own record plans/<key>. Anyone who can see the plan can see who is going, so people who
@@ -499,6 +555,8 @@ function ensurePlanWatchers() {
     const src = owner === state.myId ? m : state.people[owner];
     for (const pid of Object.keys((src && src.plans) || {})) want.set(planKeyOf(owner, pid), owner);
   }
+  // Plans passed on to us: we need their record too (who is going), for as long as the copy lasts.
+  for (const s of Object.values(state.shares || {})) if (s && s.until > now()) want.set(planKeyOf(s.owner, s.planId), s.owner);
   for (const [key, owner] of want) if (planWatch[key] === undefined) watchPlan(key, owner);
   for (const key of Object.keys(planWatch)) {
     if (want.has(key)) continue;
@@ -685,6 +743,9 @@ function dropExpired() {
   const cutoff = now();
   for (const k of Object.keys(state.sent)) if (state.sent[k].at + MSG_TTL < cutoff) dropMessage(k);
   for (const k of Object.keys(state.inbox)) if (state.inbox[k].at + MSG_TTL < cutoff) dropMessage(k);
+  // A copy that reached us ends with its plan; we remove it, so the list does not keep old ones.
+  const ended = Object.keys(state.shares || {}).filter(sid => !(state.shares[sid].until > cutoff));
+  if (ended.length) writeChain = writeChain.then(() => Backend.commit(ended.map(sid => delOp("shares/" + sid))).catch(() => {}));
 }
 /* Our received messages that have not expired, oldest first, each with its document id. An expired one is left out at once,
    even before the listener removes it, so the 24-hour limit holds while the app stays open. */

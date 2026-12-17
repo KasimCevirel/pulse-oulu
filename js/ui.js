@@ -166,36 +166,46 @@ function planCard(x) {
   const audience = x.mine ? `<span class="tag">${esc(L.audShow(audLabel(x.p.aud)))}</span>` : "";
   const shown = x.going.slice(0, 4).map(id => { const p = id === state.myId ? m : (state.people[id] || {}); return `<span class="av-mini" style="background:${safeColor(p.color)}" title="${esc(id === state.myId ? L.you : nameOf(id))}">${esc(initials(p.name || ""))}</span>`; }).join("");
   const more = x.going.length > 4 ? `<span class="av-mini more">+${x.going.length - 4}</span>` : "";
+  // A copy someone passed on says who passed it; the owner's own plans show the share button when the owner allowed it.
+  const byText = L.planOwner(owner) + (x.shared ? " · " + L.planSharedBy(nameOf(x.sharedBy)) : "");
+  const shareBtn = !x.mine && !x.shared && x.p.reshare === true
+    ? `<button class="btn small" type="button" data-act="sharePlan" data-id="${esc(x.id)}" data-owner="${esc(x.owner)}">${esc(L.planShare)}</button>`
+    : "";
   return `<article class="plan"><div class="when">${esc(fmtWhen(x.p))}</div><h3>${esc(x.p.title)}</h3>`
     + where
-    + `<p class="by">${esc(L.planOwner(owner))}${audience}</p>`
-    + `<div class="foot"><div class="goers">${shown}${more}</div>${action}</div><p class="gotext">${esc(names.length ? L.planGoers(names.join(", ")) : L.planNoGoers)}</p></article>`;
+    + `<p class="by">${esc(byText)}${audience}</p>`
+    + `<div class="foot"><div class="goers">${shown}${more}</div>${shareBtn}${action}</div><p class="gotext">${esc(names.length ? L.planGoers(names.join(", ")) : L.planNoGoers)}</p></article>`;
 }
 
 /* Who may see a note or a plan: everyone, only me, the friends picked, or one of our groups. The draft is state.audDraft;
    the chips live in #audBox and are redrawn in place when one is tapped. */
+/* An audience as the form holds it. One saved before several groups came in is read as a custom one: its friends and its group. */
 function audDraftFrom(a) {
+  const mode = a && a.mode;
   return {
-    mode: AUD_MODES.includes(a && a.mode) ? a.mode : "all",
+    mode: mode === "me" ? "me" : (mode === "people" || mode === "group" || mode === "custom") ? "custom" : "all",
     people: Array.isArray(a && a.people) ? a.people.slice() : [],
-    group: (a && a.group) || null
+    group: (a && a.group) || null,
+    groups: Array.isArray(a && a.groups) ? a.groups.slice() : (a && a.group ? [a.group] : [])
   };
 }
 function audienceHTML() {
   const L = T[state.lang], d = state.audDraft, m = me();
   const mutual = friendIds(m).filter(id => isMutual(id)).sort((a, b) => nameOf(a).localeCompare(nameOf(b), LOCALES[state.lang]));
   const groups = groupNames();
-  const modes = [["all", L.audAll], ["people", L.audPeople], ["group", L.audGroup], ["me", L.audMe]]
+  const modes = [["all", L.audAll], ["custom", L.audCustom], ["me", L.audMe]]
     .map(([k, l]) => `<button type="button" data-aud="${k}" aria-pressed="${d.mode === k}">${esc(l)}</button>`).join("");
   let more = "";
-  if (d.mode === "people") {
-    more = mutual.length
-      ? `<div class="gchips">${mutual.map(id => `<button type="button" data-audp="${esc(id)}" aria-pressed="${d.people.includes(id)}">${esc(nameOf(id))}</button>`).join("")}</div>`
-      : `<div class="hint">${L.audNoPeople}</div>`;
-  } else if (d.mode === "group") {
-    more = groups.length
-      ? `<div class="gchips">${groups.map(g => `<button type="button" data-audg="${esc(g)}" aria-pressed="${d.group === g}">${esc(g)}</button>`).join("")}</div>`
-      : `<div class="hint">${L.audNoGroup}</div>`;
+  if (d.mode === "custom") {
+    // Friends and groups can both be picked; the note or plan is seen by everyone picked.
+    more = `<label class="lbl">${esc(L.audPeopleLbl)}</label>`
+      + (mutual.length
+        ? `<div class="gchips">${mutual.map(id => `<button type="button" data-audp="${esc(id)}" aria-pressed="${d.people.includes(id)}">${esc(nameOf(id))}</button>`).join("")}</div>`
+        : `<div class="hint">${L.audNoPeople}</div>`)
+      + `<label class="lbl">${esc(L.audGroupsLbl)}</label>`
+      + (groups.length
+        ? `<div class="gchips">${groups.map(g => `<button type="button" data-audg="${esc(g)}" aria-pressed="${d.groups.includes(g)}">${esc(g)}</button>`).join("")}</div>`
+        : `<div class="hint">${L.audNoGroup}</div>`);
   } else if (d.mode === "me") {
     more = `<div class="hint">${L.audMeHint}</div>`;
   }
@@ -205,8 +215,11 @@ function refreshAudience() { const box = $("audBox"); if (box) box.innerHTML = a
 /* The draft if it is complete, otherwise null with a message. */
 function audCheck() {
   const L = T[state.lang], d = state.audDraft;
-  if (d.mode === "people" && !d.people.some(id => isMutual(id))) { toast(L.audNeedPeople); return null; }
-  if (d.mode === "group" && !(d.group && groupNames().includes(d.group))) { toast(L.audNeedGroup); return null; }
+  if (d.mode === "custom") {
+    d.people = d.people.filter(id => isMutual(id));
+    d.groups = d.groups.filter(g => groupNames().includes(g));
+    if (!d.people.length && !d.groups.length) { toast(L.audNeedAny); return null; }
+  }
   return d;
 }
 /* An audience in words, for the owner's own plan card. */
@@ -216,7 +229,9 @@ function audLabel(a) {
   if (a.mode === "me") return L.audMe;
   if (a.mode === "group") return a.group || L.audAll;
   const who = (a.people || []).filter(id => isMutual(id)).map(id => nameOf(id));
-  return who.length ? who.join(", ") : L.audMe;
+  const groups = a.mode === "custom" ? (a.groups || []) : [];
+  const parts = [...who, ...groups];
+  return parts.length ? parts.join(", ") : L.audMe;
 }
 function setAudMode(mode) { state.audDraft.mode = mode; refreshAudience(); }
 function toggleAudPerson(id) {
@@ -224,13 +239,32 @@ function toggleAudPerson(id) {
   if (i < 0) d.people.push(id); else d.people.splice(i, 1);
   refreshAudience();
 }
-function setAudGroup(name) { state.audDraft.group = name; refreshAudience(); }
+function toggleAudGroup(name) {
+  const d = state.audDraft, i = d.groups.indexOf(name);
+  if (i < 0) d.groups.push(name); else d.groups.splice(i, 1);
+  refreshAudience();
+}
+/* The share sheet: the friends of ours to pass a plan on to. Only people we are friends with are offered. */
+function openSharePlan(id, owner) {
+  const L = T[state.lang], m = me();
+  const x = planList().find(p => p.id === id && p.owner === owner);
+  if (!x || !m) return;
+  state.shareSel = [];
+  const friends = friendIds(m).filter(f => isMutual(f) && f !== owner).sort((a, b) => nameOf(a).localeCompare(nameOf(b), LOCALES[state.lang]));
+  const chips = friends.length
+    ? `<div class="gchips">${friends.map(f => `<button type="button" data-shr="${esc(f)}" aria-pressed="false">${esc(nameOf(f))}</button>`).join("")}</div>`
+    : `<div class="hint">${esc(L.planShareNoFriends)}</div>`;
+  openSheet("share", `<h2>${esc(L.planShare)}</h2><div class="sub">${esc(x.p.title)}</div>
+    <label class="lbl">${esc(L.planShareWho)}</label>${chips}
+    <div class="planfoot"><button class="btn primary wide" type="button" data-act="sharePlanNow" data-id="${esc(id)}" data-owner="${esc(owner)}">${esc(L.planShareGo)}</button></div>`);
+}
 
 /* Plan form. Days are calendar days on this device; a plan must end after it starts, on the same day. */
 function dayAt(n) { const d = new Date(); d.setDate(d.getDate() + n); return dayKey(d.getTime()); }
 function openPlanForm() {
   const L = T[state.lang], today = dayAt(0);
   state.audDraft = audDraftFrom(null);   // a new plan starts as "everyone"
+  state.planReshare = false;             // friends may not pass it on unless the owner says so
   const from = String(Math.min(23, new Date().getHours() + 1)).padStart(2, "0") + ":00";
   openSheet("plan", `<h2>${L.planNew}</h2>
     <label class="lbl" for="plTitle">${L.planTitleLbl}</label>
@@ -246,6 +280,7 @@ function openPlanForm() {
     <label class="lbl" for="plPlace">${L.planPlaceLbl}</label>
     <input type="text" id="plPlace" maxlength="40" autocomplete="off" placeholder="${esc(L.planPlacePh)}">
     <label class="lbl">${L.audLbl}</label><div id="audBox">${audienceHTML()}</div>
+    <div class="row plan-reshare"><div><b>${esc(L.planReshare)}</b><p>${esc(L.planReshareHint)}</p></div><button class="sw" type="button" role="switch" aria-checked="false" aria-label="${esc(L.planReshare)}" data-act="toggleReshare"></button></div>
     <div class="planfoot"><div class="hint">${L.planHint}</div><button class="btn primary wide" type="button" data-act="savePlan">${L.planSave}</button></div>`);
   syncPlanChips();
 }
@@ -269,7 +304,7 @@ function savePlan() {
   if (!aud) return;
   const p = {title, day, from, to, place};
   if (planEnd(p) <= now()) return toast(L.planPast);
-  if (!addPlan(p, aud)) return toast(L.planLimit(PLAN_LIMIT));
+  if (!addPlan(p, aud, state.planReshare)) return toast(L.planLimit(PLAN_LIMIT));
   closeSheet();
   toast(L.planSaved, true);
   renderAll();
@@ -572,7 +607,7 @@ async function shareInvite() {
 /* Taps and buttons: one delegated handler. */
 document.addEventListener("click", e => {
   if (performance.now() < suppressUntil) return;
-  const el = e.target.closest("[data-act],[data-c],[data-g],[data-m],[data-color],[data-v],[data-open],[data-tm],[data-td],[data-aud],[data-audp],[data-audg],.pin,#shareBtn,#freeBtn,#postBtn,#meBtn,#ptsBtn,#friendsBtn,#inboxBtn,#gpsBtn,#placeCancel,#scrim,#zin,#zout");
+  const el = e.target.closest("[data-act],[data-c],[data-g],[data-m],[data-color],[data-v],[data-open],[data-tm],[data-td],[data-aud],[data-audp],[data-audg],[data-shr],.pin,#shareBtn,#freeBtn,#postBtn,#meBtn,#ptsBtn,#friendsBtn,#inboxBtn,#gpsBtn,#placeCancel,#scrim,#zin,#zout");
   if (!el) return;
   if (el.id === "scrim") return closeSheet();
   if (el.id === "zin") return zoomAt(1.25, V.vw / 2, V.vh / 2);
@@ -595,7 +630,13 @@ document.addEventListener("click", e => {
   if (el.dataset.m) { document.querySelectorAll("#moodPick button").forEach(b => b.setAttribute("aria-pressed", String(b === el))); return; }
   if (el.dataset.aud) return setAudMode(el.dataset.aud);
   if (el.dataset.audp) return toggleAudPerson(el.dataset.audp);
-  if (el.dataset.audg) return setAudGroup(el.dataset.audg);
+  if (el.dataset.audg) return toggleAudGroup(el.dataset.audg);
+  if (el.dataset.shr) {
+    const i = state.shareSel.indexOf(el.dataset.shr);
+    if (i < 0) state.shareSel.push(el.dataset.shr); else state.shareSel.splice(i, 1);
+    el.setAttribute("aria-pressed", String(i < 0));
+    return;
+  }
   if (el.dataset.color) { document.querySelectorAll("#sheet .pick").forEach(b => b.setAttribute("aria-pressed", String(b === el))); return; }
   if (el.classList.contains("pin")) return el.dataset.id === "me" ? openMe() : openFriend(el.dataset.id);
   const id = el.dataset.id;
@@ -643,6 +684,19 @@ document.addEventListener("click", e => {
     case "toggleShare": toggleShare(); return (state.sheet === "me" && !state.placing) ? openMe() : undefined;
     case "changeSpot": return startPlacing("spot");
     case "newPlan": return openPlanForm();
+    case "toggleReshare": {
+      state.planReshare = !state.planReshare;
+      el.setAttribute("aria-checked", String(state.planReshare));
+      return;
+    }
+    case "sharePlan": return openSharePlan(id, el.dataset.owner);
+    case "sharePlanNow": {
+      const x = planList().find(p => p.id === id && p.owner === el.dataset.owner);
+      if (!x) return;
+      if (!state.shareSel.length) return toast(T[state.lang].planShareNone);
+      sharePlan(x, state.shareSel);
+      return closeSheet();
+    }
     case "savePlan": return savePlan();
     case "delPlan":
       if (state.planArm !== id) {
