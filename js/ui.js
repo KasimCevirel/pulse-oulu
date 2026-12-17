@@ -132,14 +132,24 @@ function groupedRows(ids, row) {
     + section(L.noGroup, ids.filter(id => !groupsOf(id).length));
 }
 function plansHTML() {
-  const L = T[state.lang], list = planList();
-  return `<div class="panel-head"><h2>${L.viewPlans}</h2><button class="btn primary small" type="button" data-act="newPlan">${L.planNew}</button></div>`
-    + (list.length ? list.map(planCard).join("") : `<p class="hint">${L.planNone}</p>`);
+  const L = T[state.lang], list = planList(), today = dayAt(0), tomorrow = dayAt(1);
+  // Plans are grouped by day: today, tomorrow, then later days.
+  const groups = [[L.planToday, []], [L.planTomorrow, []], [L.planLater, []]];
+  for (const x of list) groups[x.p.day === today ? 0 : x.p.day === tomorrow ? 1 : 2][1].push(x);
+  const sections = groups.filter(([, items]) => items.length)
+    .map(([title, items]) => `<div class="panel-sec">${esc(title)}</div>${items.map(planCard).join("")}`).join("");
+  return `<div class="panel-head"><h2>${L.viewPlans}</h2></div>`
+    + `<p class="panel-intro">${esc(L.planIntro)}</p>`
+    + `<button class="btn primary wide plan-new" type="button" data-act="newPlan">${esc(L.planNew)}</button>`
+    + (list.length ? sections : `<p class="hint">${esc(L.planNone)}</p>`);
 }
 function fmtWhen(p) {
   const L = T[state.lang];
-  const day = new Date(p.day + "T12:00").toLocaleDateString(LOCALES[state.lang], {weekday: "short", day: "numeric", month: "numeric"});
-  return `${day} · ${L.planAt} ${p.from}${p.to ? "–" + p.to : ""}`;
+  let day;
+  if (p.day === dayAt(0)) day = L.planToday;
+  else if (p.day === dayAt(1)) day = L.planTomorrow;
+  else { const d = new Date(p.day + "T12:00").toLocaleDateString(LOCALES[state.lang], {weekday: "long", day: "numeric", month: "long"}); day = d.charAt(0).toUpperCase() + d.slice(1); }
+  return `${day} ${p.from}${p.to ? "–" + p.to : ""}`;
 }
 function planCard(x) {
   const L = T[state.lang], m = me();
@@ -147,14 +157,19 @@ function planCard(x) {
   const going = !x.mine && !!mark && mark.owner === x.owner;
   const names = x.going.map(id => id === state.myId ? L.you : nameOf(id));
   const owner = x.mine ? L.you : nameOf(x.owner);
-  const place = x.p.place ? " · " + x.p.place : "";
   const armed = state.planArm === x.id;
   const action = x.mine
     ? `<button class="btn small${armed ? " danger" : ""}" type="button" data-act="delPlan" data-id="${esc(x.id)}">${armed ? L.planAsk : L.remove}</button>`
     : `<button class="btn small${going ? " primary" : ""}" type="button" aria-pressed="${going}" data-act="going" data-id="${esc(x.id)}" data-owner="${esc(x.owner)}" data-end="${x.end}">${going ? L.planGoingOn : L.planGoing}</button>`;
+  // The place on its own line with a pin, the owner with the audience as a tag, and the people going as small initial circles.
+  const where = x.p.place ? `<p class="where"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>${esc(x.p.place)}</p>` : "";
+  const audience = x.mine ? `<span class="tag">${esc(L.audShow(audLabel(x.p.aud)))}</span>` : "";
+  const shown = x.going.slice(0, 4).map(id => { const p = id === state.myId ? m : (state.people[id] || {}); return `<span class="av-mini" style="background:${safeColor(p.color)}" title="${esc(id === state.myId ? L.you : nameOf(id))}">${esc(initials(p.name || ""))}</span>`; }).join("");
+  const more = x.going.length > 4 ? `<span class="av-mini more">+${x.going.length - 4}</span>` : "";
   return `<article class="plan"><div class="when">${esc(fmtWhen(x.p))}</div><h3>${esc(x.p.title)}</h3>`
-    + `<p>${esc(L.planOwner(owner) + place + (x.mine ? " · " + L.audShow(audLabel(x.p.aud)) : ""))}</p>`
-    + `<div class="foot"><p>${esc(names.length ? L.planGoers(names.join(", ")) : L.planNoGoers)}</p>${action}</div></article>`;
+    + where
+    + `<p class="by">${esc(L.planOwner(owner))}${audience}</p>`
+    + `<div class="foot"><div class="goers">${shown}${more}</div>${action}</div><p class="gotext">${esc(names.length ? L.planGoers(names.join(", ")) : L.planNoGoers)}</p></article>`;
 }
 
 /* Who may see a note or a plan: everyone, only me, the friends picked, or one of our groups. The draft is state.audDraft;

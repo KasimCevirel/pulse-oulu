@@ -106,6 +106,17 @@ input[type=date],input[type=time]{width:100%;border:1px solid var(--line);backgr
 .dock small{font-size:12.5px}
 .demo-tag{font-size:12.5px}
 
+/* Plans: an intro line, a full-width new-plan button, place on its own line, people going as initial circles. */
+.panel-intro{margin:0 2px 12px;font-size:14px;line-height:1.45;color:var(--muted)}
+.plan-new{margin-bottom:4px}
+.plan .where{display:flex;align-items:center;gap:6px;margin:6px 0 0;font-size:14px;font-weight:600;color:var(--fg)}
+.plan .by{margin:6px 0 0;font-size:13px;color:var(--muted);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.plan .goers{flex:1;min-width:0;display:flex;align-items:center}
+.plan .gotext{margin:8px 0 0;font-size:13px;color:var(--muted)}
+.av-mini{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:800;color:#fff;border:2px solid var(--surface);margin-left:-6px}
+.av-mini:first-child{margin-left:0}
+.av-mini.more{background:var(--surface-2);color:var(--muted)}
+
 /* Small screens: the friend count moves under the filter chips, so the last chip is no longer cut off by it. */
 @media (max-width:520px){.circles{flex-wrap:wrap}.circles .count{flex:0 0 100%;margin-top:0;line-height:1.4;padding:0 2px}}
 
