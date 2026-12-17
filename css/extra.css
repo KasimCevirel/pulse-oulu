@@ -110,6 +110,6 @@ input[type=date],input[type=time]{width:100%;border:1px solid var(--line);backgr
 @media (max-width:520px){.circles{flex-wrap:wrap}.circles .count{flex:0 0 100%;margin-top:0;line-height:1.4;padding:0 2px}}
 
 /* The + button shows its name under the sign, like the other dock buttons. The width fits the longest name. */
-.dock .post{flex:0 0 80px;padding:10px 4px}
-.dock .post .plus{font-size:32px;line-height:1;font-weight:700}
-.dock .post small{color:var(--accent-fg);font-size:13px;font-weight:700;line-height:1.15;text-align:center}
+.dock .post{flex:0 0 80px;padding:10px 2px}
+.dock .post .plus{font-size:36px;line-height:1;font-weight:700}
+.dock .post small{color:var(--accent-fg);font-size:14px;font-weight:700;line-height:1.15;text-align:center}
