@@ -112,4 +112,4 @@ input[type=date],input[type=time]{width:100%;border:1px solid var(--line);backgr
 /* The + button shows its name under the sign, like the other dock buttons. The width fits the longest name. */
 .dock .post{flex:0 0 84px;padding:2px 2px 14px}
 .dock .post .plus{font-size:40px;line-height:1;font-weight:700}
-.dock .post small{color:var(--accent-fg);font-size:15px;font-weight:700;line-height:1.15;text-align:center}
+.dock .post small{color:var(--accent-fg);font-size:15px;font-weight:700;line-height:1.15;text-align:center;transform:translateY(-3px)}
