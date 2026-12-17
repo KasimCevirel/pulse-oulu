@@ -11,7 +11,9 @@ function renderChrome() {
   const unread = unreadCount(), inboxBtn = $("inboxBtn");
   inboxBtn.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>${unread ? `<span class="badge">${unread}</span>` : ""}`;
   inboxBtn.setAttribute("aria-label", L.inboxTitle);
-  $("postBtn").setAttribute("aria-label", L.newNote);
+  const post = $("postBtn");
+  post.innerHTML = `<span class="plus">+</span><small>${esc(L.noteLbl)}</small>`;
+  post.setAttribute("aria-label", L.newNote);
   $("langBtn").textContent = LANGS[(LANGS.indexOf(state.lang) + 1) % LANGS.length].toUpperCase();
   $("attrLink").textContent = L.attr;
   $("views").innerHTML = [["map", L.viewMap], ["list", L.viewList], ["plans", L.viewPlans]]
@@ -282,7 +284,7 @@ function openSheet(kind, html) {
   $("scrim").classList.add("open");
 }
 function closeSheet() {
-  state.sheet = null; state.sel = null; state.wipeArmed = false;
+  state.sheet = null; state.sel = null; state.wipeArmed = false; state.removeArm = null;
   $("sheet").classList.remove("open");
   $("scrim").classList.remove("open");
   renderMap();
@@ -344,7 +346,7 @@ function openFriend(id) {
   const groupSec = linkedTo(m, id)
     ? section(L.groupLbl, `<div class="gchips">${groupNames().map(g => `<button type="button" data-act="toggleGroup" data-id="${esc(id)}" data-name="${esc(g)}" aria-pressed="${gList.includes(g)}">${esc(g)}</button>`).join("")}<button type="button" data-act="clearGroups" data-id="${esc(id)}" aria-pressed="${!gList.length}">${L.noGroup}</button></div><div class="hint">${esc(L.groupHint)}</div><form class="send" id="groupForm" data-id="${esc(id)}"><input type="text" id="groupIn" maxlength="16" autocomplete="off" placeholder="${esc(L.groupPh)}"><button class="btn small" type="submit">${L.groupAdd}</button></form>`)
     : "";
-  const removeRow = `<div class="kickrow"><button class="kick" type="button" data-act="remove" data-id="${esc(id)}">${L.remove}</button></div>`;
+  const removeRow = `<div class="kickrow"><button class="kick" type="button" data-act="${state.removeArm === id ? "removeYes" : "remove"}" data-id="${esc(id)}">${state.removeArm === id ? L.removeAsk : L.remove}</button></div>`;
   openSheet("friend",`<div class="head${isFree(f) ? " free" : ""}"><div class="av" style="background:${safeColor(f.color)}">${esc(initials(f.name))}</div><div><h2>${esc(f.name || L.unknown)}</h2><div class="sub">${esc(sub)}</div></div></div>${msgCard}${note}${meetSec}${actionsSec}${groupSec}${removeRow}`);
 }
 
@@ -405,6 +407,23 @@ function openFeedback() {
   $("fbText").focus();
 }
 
+/* Removing a friend takes two taps, as clearing the profile does: the first changes the button to "Are you sure?",
+   and a second tap within five seconds removes the friend. Only that button changes, so a typed code or group name stays. */
+let removeArmTimer = null;
+function armRemove(id) {
+  disarmRemove();
+  state.removeArm = id;
+  const btn = document.querySelector(`[data-act="remove"][data-id="${CSS.escape(id)}"]`);
+  if (btn) { btn.dataset.act = "removeYes"; btn.textContent = T[state.lang].removeAsk; }
+  removeArmTimer = setTimeout(disarmRemove, 5000);
+}
+function disarmRemove() {
+  clearTimeout(removeArmTimer);
+  const id = state.removeArm;
+  state.removeArm = null;
+  const btn = id && document.querySelector(`[data-act="removeYes"][data-id="${CSS.escape(id)}"]`);
+  if (btn) { btn.dataset.act = "remove"; btn.textContent = T[state.lang].remove; }
+}
 function openFriends() {
   const L = T[state.lang], m = me();
   // Sharing status is only known for mutual friends; for everyone else it is not readable.
@@ -421,7 +440,7 @@ function openFriends() {
     <form class="send" id="addForm"><input type="text" id="codeIn" maxlength="6" autocomplete="off" autocapitalize="characters" placeholder="ABC123"><button class="btn primary" type="submit">${L.addBtn}</button></form>
     ${inc.length ? `<label class="lbl">${L.incoming}</label>${inc.map(id => row(id, L.incoming, `<button class="btn primary small" type="button" data-act="accept" data-id="${esc(id)}">${L.addBack}</button>`)).join("")}` : ""}
     <label class="lbl">${L.friendList}</label>
-    ${ids.length ? ids.map(id => row(id, isMutual(id) ? L.mutual : L.pending, `<button class="btn small danger" type="button" data-act="remove" data-id="${esc(id)}">${L.remove}</button>`)).join("") : `<p class="hint">${L.noFriends}</p>`}`);
+    ${ids.length ? ids.map(id => row(id, isMutual(id) ? L.mutual : L.pending, `<button class="btn small danger" type="button" data-act="${state.removeArm === id ? "removeYes" : "remove"}" data-id="${esc(id)}">${state.removeArm === id ? L.removeAsk : L.remove}</button>`)).join("") : `<p class="hint">${L.noFriends}</p>`}`);
 }
 
 function openNote() {
@@ -531,7 +550,8 @@ document.addEventListener("click", e => {
     case "sendReply": { const box = $("replyText"), x = state.inbox[id]; return x && sendReply(x.from, id, box ? box.value : ""); }
     case "toggleGroup": return toggleGroup(id, el.dataset.name);
     case "clearGroups": return clearGroups(id);
-    case "remove": removeFriend(id); return state.sheet === "friend" ? closeSheet() : openFriends();
+    case "remove": return armRemove(id);
+    case "removeYes": disarmRemove(); removeFriend(id); return state.sheet === "friend" ? closeSheet() : openFriends();
     case "accept": befriend(id); toast(T[state.lang].nowMutual(nameOf(id)), true); return state.sheet === "friends" ? openFriends() : undefined;
     case "publish": {
       const L = T[state.lang], m = me(), pick = document.querySelector("#moodPick [aria-pressed='true']");
