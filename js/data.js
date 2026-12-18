@@ -913,13 +913,14 @@ function useGps(mode) {
 function wipeMe() {
   const L = T[state.lang], id = state.myId, prof = state.profiles[id];
   if (!prof) return;
-  const extra = [delOp("profiles/" + id), delOp("people/" + id), delOp("codes/" + prof.code), delOp("notes/" + id)];
+  const extra = [delOp("profiles/" + id), delOp("people/" + id), delOp("codes/" + prof.code), delOp("notes/" + id), delOp("tokens/" + id)];
   for (const pid of Object.keys((me() || {}).plans || {})) extra.push(delOp("plans/" + planKeyOf(id, pid)));
   for (const k of Object.keys(state.invOut)) extra.push(delOp("invites/" + id + "_" + k));
   for (const k of Object.keys(state.invIn)) extra.push(delOp("invites/" + k + "_" + id));
   writeChain = writeChain.then(() => Backend.commit(extra)
     .then(() => {
       delete state.profiles[id]; delete state.priv[id]; delete state.notes[id];
+      localStorage.removeItem(PUSH_MARK_KEY); pushStarted = false;   // the token row is gone, so the next render saves it again
       state.pendingMe = null; state.fixedUp = false; state.wipeArmed = false; state.inbox = {}; state.sent = {};
       state.view = "map"; state.planArm = null;
       state.draft = {name: "", color: PALETTE[1], spot: null};

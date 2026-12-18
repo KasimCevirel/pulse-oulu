@@ -9,3 +9,7 @@ window.PULSE_FIREBASE = {
   messagingSenderId: "609376093729",
   appId: "1:609376093729:web:a86e59884e6697412d4560"
 };
+
+/* Web Push key (public part) for notices while the app is closed: Firebase console > Project settings > Cloud Messaging >
+   Web Push certificates. Leave it empty and notices come only while the app is open. */
+window.PULSE_VAPID_KEY = "BNVcUYdzofz-kqzavJUDSl3tv3egWKAhGkIfhTMOuyyPVnUV5vlSAERo4zVg4GJFBT8_K9961CnM3NR3nK_GlBY";

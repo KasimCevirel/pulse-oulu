@@ -52,6 +52,112 @@ function noticeChanges() {
   if (seenFree) for (const id of free) if (!seenFree.includes(id)) toast(L.freeFriend(nameOf(id)), true);
   if (seenJoiners) for (const id of joiners) if (!seenJoiners.includes(id)) toast(L.freeJoinedYou(nameOf(id)), true);
   seenFree = free; seenJoiners = joiners;
+  noticeNewItems();
+}
+
+/* Notices for events and plans that friends post. Anything made before this visit is not announced, and each one is
+   announced once: as a toast while the app is open, and as a browser notification when the page is in the background and
+   the browser allows it. What was announced is remembered in this browser, so a reload does not repeat it. */
+const NOTIFY_SEEN_KEY = "pulse-notify-seen", NOTIFY_SINCE_KEY = "pulse-notify-since";
+let notifySince = null, notifySeen = null, notifyOwner = null;
+function loadNotifyState() {
+  notifyOwner = state.myId;
+  try {
+    notifySince = Number(localStorage.getItem(NOTIFY_SINCE_KEY + ":" + notifyOwner)) || now();
+    notifySeen = new Set(JSON.parse(localStorage.getItem(NOTIFY_SEEN_KEY + ":" + notifyOwner) || "[]"));
+  } catch (e) { notifySince = now(); notifySeen = new Set(); }
+}
+function saveNotifyState() {
+  try {
+    // Another tab of the same account may have stored announcements too; keep both sets.
+    const key = NOTIFY_SEEN_KEY + ":" + notifyOwner;
+    const stored = JSON.parse(localStorage.getItem(key) || "[]");
+    localStorage.setItem(key, JSON.stringify([...new Set([...stored, ...notifySeen])].slice(-300)));
+    localStorage.setItem(NOTIFY_SINCE_KEY + ":" + notifyOwner, String(now()));
+  } catch (e) { /* storage may be blocked */ }
+}
+function announce(key, text) {
+  if (notifySeen.has(key)) return;
+  notifySeen.add(key);
+  toast(text, true);
+  if (document.hidden && "Notification" in window && Notification.permission === "granted") {
+    try { new Notification("Pulse", {body: text, tag: key}); } catch (e) { /* some browsers only show notifications through a service worker */ }
+  }
+}
+function noticeNewItems() {
+  const L = T[state.lang], m = me();
+  if (!m) return;
+  if (!pushStarted) { pushStarted = true; registerPush(); }
+  if (notifyOwner !== state.myId) loadNotifyState();
+  const mutual = new Set(friendIds(m).filter(id => isMutual(id)));
+  for (const id of mutual) {
+    const n = (state.notes || {})[id];
+    if (!hasFresh(n) || !(n.noteAt > notifySince)) continue;   // an expired note is not shown, so it is not announced
+    announce("n:" + id + ":" + n.noteAt, L.notifyNewNote(nameOf(id)));
+  }
+  for (const x of planList()) {
+    if (x.mine || x.shared || !mutual.has(x.owner) || !(x.p && x.p.at > notifySince)) continue;
+    announce("p:" + x.owner + "_" + x.id, L.notifyNewPlan(nameOf(x.owner)));
+  }
+  saveNotifyState();
+}
+/* Asks the browser for permission to show notifications; the browser only asks after a tap like this one. The row is
+   redrawn in place, so a name typed in the profile stays as it is. */
+function requestNotifyPermission() {
+  if (!("Notification" in window)) return;
+  Promise.resolve(Notification.requestPermission()).catch(() => "denied").then(() => {
+    const box = document.querySelector(".notify-box");
+    if (box) box.outerHTML = notifyRowHTML();
+    registerPush();
+  });
+}
+function notifyRowHTML() {
+  const L = T[state.lang];
+  if (!("Notification" in window)) return "";
+  const p = Notification.permission;
+  const status = p === "granted" ? `<p><b>${esc(L.notifyOnDone)}</b></p>` : p === "denied" ? `<p>${esc(L.notifyDenied)}</p>` : "";
+  const button = p === "default" ? `<button class="btn wide" type="button" data-act="notifyOn">${esc(L.notifyOnLbl)}</button>` : "";
+  return `<div class="notify-box"><div class="row"><div><b>${esc(L.notifyRowLbl)}</b><p>${esc(L.notifyOnHint)}</p>${status}</div></div>${button}</div>`;
+}
+
+/* Closed-app notices. This browser gets a token from Firebase Messaging and keeps it in tokens/<uid>, under its own device id,
+   so the notice function can reach it. Nothing is sent without the key in config.js and the browser's permission. */
+const PUSH_MARK_KEY = "pulse-push-mark", DEVICE_KEY = "pulse-device-id", PUSH_KEEP = 5;
+let pushStarted = false;
+function deviceId() {
+  try {
+    let id = localStorage.getItem(DEVICE_KEY);
+    if (!id) { id = "d" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36); localStorage.setItem(DEVICE_KEY, id); }
+    return id;
+  } catch (e) { return "d" + Math.random().toString(36).slice(2, 10); }
+}
+async function registerPush() {
+  const key = window.PULSE_VAPID_KEY;
+  if (!key || !state.myId || !me() || !("Notification" in window) || Notification.permission !== "granted") return;
+  if (!("serviceWorker" in navigator) || !window.firebase || typeof firebase.messaging !== "function") return;
+  try {
+    if (typeof firebase.messaging.isSupported === "function" && !firebase.messaging.isSupported()) return;
+    const reg = await navigator.serviceWorker.register("firebase-messaging-sw.js");
+    const token = await firebase.messaging().getToken({vapidKey: key, serviceWorkerRegistration: reg});
+    if (token) await saveToken(token);
+  } catch (e) { /* refused by the browser or the rules; the notices while the app is open still work */ }
+}
+async function saveToken(token) {
+  const uid = state.myId;
+  if (!uid) return;
+  const dev = deviceId(), lang = state.lang;
+  const mark = JSON.stringify([uid, dev, token, lang]);
+  if (localStorage.getItem(PUSH_MARK_KEY) === mark) return;      // saved before, and nothing has changed
+  const got = await Backend.getDoc("tokens/" + uid);
+  const devices = Object.assign({}, got && got.devices);
+  devices[dev] = {t: token, lang, at: now()};
+  // At most PUSH_KEEP devices; the rules refuse more. The newest ones are kept.
+  const kept = Object.entries(devices)
+    .filter(e => e[1] && typeof e[1] === "object")
+    .sort((a, b) => ((b[1].at) || 0) - ((a[1].at) || 0))
+    .slice(0, PUSH_KEEP);
+  await Backend.commit([setOp("tokens/" + uid, {devices: Object.fromEntries(kept)})]);
+  localStorage.setItem(PUSH_MARK_KEY, mark);
 }
 
 /* Views: the map, a list of all friends, and plans. The list and the plans cover the map with a panel. */
@@ -530,6 +636,7 @@ function openMe() {
     <label class="lbl">${L.yourCode}</label><div class="codebox">${esc(m.code || "")}</div>
     <label class="lbl">${L.langLbl}</label><div class="seg">${LANGS.map(l => `<button type="button" aria-pressed="${state.lang === l}" data-act="setLang" data-lang="${l}">${LANG_NAMES[l]}</button>`).join("")}</div>
     <label class="lbl">${L.themeLbl}</label><div class="seg">${[["system", L.themeSystem], ["light", L.themeLight], ["dark", L.themeDark]].map(([k, l]) => `<button type="button" aria-pressed="${themePref() === k}" data-act="setTheme" data-theme="${k}">${l}</button>`).join("")}</div>
+    ${notifyRowHTML()}
     <label class="lbl">${L.groupsTitle}</label>${groupRows(m)}
     <div class="demo-tag">${L.privacy}</div>
     <button class="btn wide" type="button" data-act="feedbackOpen">${L.feedbackBtn}</button>
@@ -689,6 +796,7 @@ document.addEventListener("click", e => {
       el.setAttribute("aria-checked", String(state.planReshare));
       return;
     }
+    case "notifyOn": return requestNotifyPermission();
     case "sharePlan": return openSharePlan(id, el.dataset.owner);
     case "sharePlanNow": {
       const x = planList().find(p => p.id === id && p.owner === el.dataset.owner);

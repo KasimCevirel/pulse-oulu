@@ -150,6 +150,17 @@ service cloud.firestore {
       allow delete: if signedIn() && request.auth.uid == uid;
     }
 
+    // Push tokens of this person's devices: one entry per device, {t: token, lang, at}. Only the owner reads or writes them, so
+    // a friend never sees a token. The notice function reads them with full rights. At most five devices.
+    match /tokens/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['devices'])
+        && request.resource.data.devices is map
+        && request.resource.data.devices.size() <= 5;
+      allow delete: if signedIn() && request.auth.uid == uid;
+    }
+
     // Note: one per person, with its audience "aud" (mode: all | me | people | group | custom). Only the owner writes it. A
     // mutual friend reads it while the owner shares a location and the audience includes them (see audAllows). "me" is the
     // owner only. Where there is no note, a friend gets an empty result, which is allowed.
