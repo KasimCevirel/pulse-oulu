@@ -27,6 +27,44 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;",
 const safeColor = c => PALETTE.includes(c) ? c : PALETTE[1];
 const safeMood = m => Object.prototype.hasOwnProperty.call(MOODS, m) ? m : null;
 const initials = s => (String(s || "").trim().slice(0, 2).toUpperCase()) || "?";
+/* Profile pictures: a small square JPEG kept as text in the private document (people/<uid>), so only mutual friends can read it.
+   It comes from another person's document, so its form and size are checked before use. */
+const PHOTO_PX = 160, PHOTO_MAX = 40000;
+const safePhoto = s => typeof s === "string" && s.length <= PHOTO_MAX && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(s) ? s : null;
+/* Each picture becomes one CSS class. The map redraws its pins on every move, and a class keeps the picture from flickering. */
+const photoClasses = new Map();
+let photoCss = null;
+function photoClass(photo) {
+  if (!photoClasses.has(photo)) {
+    if (!photoCss) { photoCss = document.createElement("style"); document.head.appendChild(photoCss); }
+    const name = "ph" + photoClasses.size;
+    photoCss.sheet.insertRule(`.${name}{background:url("${photo}") center/cover no-repeat !important}`, photoCss.sheet.cssRules.length);
+    photoClasses.set(photo, name);
+  }
+  return photoClasses.get(photo);
+}
+/* A person's round picture, or their initials on their colour when there is none. */
+function avatar(cls, p, attrs) {
+  const photo = safePhoto(p && p.photo);
+  return `<span class="${cls}${photo ? " hasph " + photoClass(photo) : ""}" style="background:${safeColor(p && p.color)}"${attrs || ""}>${photo ? "" : esc(initials(p && p.name))}</span>`;
+}
+/* Reads a chosen picture file: cut to a square and made small. Drawing it anew also leaves out what the file says about where
+   and when it was taken. */
+async function readPhoto(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = url; });
+    const w = img.naturalWidth, h = img.naturalHeight, side = Math.min(w, h);
+    if (!side) throw new Error("empty picture");
+    const c = document.createElement("canvas"), g = c.getContext("2d");
+    c.width = c.height = PHOTO_PX;
+    g.fillStyle = "#fff"; g.fillRect(0, 0, PHOTO_PX, PHOTO_PX);
+    g.imageSmoothingQuality = "high";
+    g.drawImage(img, (w - side) / 2, (h - side) * .4, side, side, 0, 0, PHOTO_PX, PHOTO_PX);   // a face sits a little above the middle
+    for (const q of [.85, .7, .5, .3]) { const s = safePhoto(c.toDataURL("image/jpeg", q)); if (s) return s; }
+    throw new Error("picture too large");
+  } finally { URL.revokeObjectURL(url); }
+}
 const setOp = (path, data) => ({op: "set", path, data});
 const delOp = path => ({op: "del", path});
 
@@ -41,7 +79,10 @@ const state = {
   pendingMe: null,    // own profile while a write is in flight (optimistic copy)
   loaded: false, fixedUp: false, onboardShown: false, creating: false,
   filter: "all", view: "map", route: null, sel: null, planArm: null,
-  placing: null,      // null | "share" | "spot" | "onboard"
+  placing: null,      // null | "share" | "spot" | "onboard" | "plan"
+  planDraft: null,    // the plan form's values while its place is picked on the map
+  planSel: null,      // the plan whose details are open: {id, owner}
+  planPin: null,      // the plan whose place the map shows: {id, owner, spot, title, place}
   draft: {name: "", color: PALETTE[1], spot: null},
   sheet: null, wipeArmed: false,
   inbox: {},          // messages to us: id -> {from, to, text, at, read}; see the messages section below
@@ -50,9 +91,14 @@ const state = {
   groups: {},         // our friend groups: friend id -> list of group names (groups/<uid>); an older entry is one name as a string
   shares: {},         // plans friends passed on to us (shares/, sent to us): share id -> the copy of the plan
   sharesOut: {},      // shares of our own plans, passed on by friends (shares/, we are the owner)
-  planDocs: {},       // plan key -> {owner, going, title, day, from, to, place, at, aud} (plans/<key>)
+  planDocs: {},       // plan key -> {owner, going, title, day, from, to, place, spot?, at, aud} (plans/<key>)
+  cantOut: {},        // "can't make it" answers we gave (declines/): plan key -> {by, owner, plan, planId, text, until, at}
+  cantIn: {},         // the same answers to our own plans: document id -> answer
+  decline: null,      // the open answer form: {id, owner, back}
   notes: {},          // owner id -> {note, mood, noteAt, aud} (notes/<uid>); a missing or denied note means none for us
   audDraft: {mode: "all", people: [], group: null},   // the audience picked in the note or plan form (ui.js)
+  blocks: {},         // people we blocked: id -> {name, at} (blocks/<uid>, only we can read it)
+  report: null,       // the open report form: {id, name, reason, block}
   others: {}          // profiles of people who are not our friends but are going to a plan we can see
 };
 const live = {gotProfile: false, gotPriv: false};
@@ -65,7 +111,9 @@ const isFree = p => !!p && typeof p.free === "number" && p.free > now();
 const hasFresh = p => !!p && (!!p.note || !!p.mood) && typeof p.noteAt === "number" && now() - p.noteAt < NOTE_TTL;
 const friendIds = m => (m && m.friends) ? Object.keys(m.friends) : [];
 const linkedTo = (p, id) => !!(p && p.friends && id in p.friends);
-const nameOf = id => (state.people[id] && state.people[id].name) || (state.others[id] && state.others[id].name) || T[state.lang].unknown;
+const isBlocked = id => Object.prototype.hasOwnProperty.call(state.blocks, id);
+const nameOf = id => isBlocked(id) ? T[state.lang].blockedName : knownName(id);
+const knownName = id => (state.people[id] && state.people[id].name) || (state.others[id] && state.others[id].name) || T[state.lang].unknown;
 const pointsOf = m => (m && Array.isArray(m.meets)) ? m.meets.length * MEET_POINTS : 0;
 function isMutual(id) {
   const m = me(), o = state.people[id];
@@ -78,7 +126,7 @@ function onMap(id) {
 function incomingIds() {
   const m = me();
   if (!m) return [];
-  return Object.keys(state.invIn).filter(id => id !== state.myId && !linkedTo(m, id));
+  return Object.keys(state.invIn).filter(id => id !== state.myId && !linkedTo(m, id) && !isBlocked(id));
 }
 function distM(a, b) {
   const R = 6371000, k = Math.PI / 180;
@@ -124,7 +172,9 @@ function startLive() {
   listenSent();
   listenShares();
   listenSharesOut();
+  listenDeclines();
   listenGroups();
+  listenBlocks();
   ensureNoteWatchers();
   setInterval(retryDeniedAll, DENIED_MS);
   setInterval(refreshPriv, REFRESH_MS);
@@ -200,7 +250,7 @@ function afterLoad() {
 function ensureWatchers() {
   const m = me();
   if (!m) return;
-  const want = new Set([...friendIds(m), ...Object.keys(state.invIn), ...Object.keys(state.invOut)]);
+  const want = new Set([...friendIds(m), ...Object.keys(state.invIn).filter(id => !isBlocked(id)), ...Object.keys(state.invOut)]);
   want.delete(state.myId);
   for (const id of want) {
     if (!watch["v" + id]) watch["v" + id] = Backend.watchDoc("profiles/" + id, s => onProfile(id, s), () => {});
@@ -260,6 +310,7 @@ function commitMe(next, extra) {
     friends: next.friends || {}, meets: next.meets || [], plans: livePlans(next.plans), rsvp: liveRsvp(next.rsvp), joinFree: next.joinFree || {},
     createdAt: next.createdAt || now(), updatedAt: next.updatedAt
   };
+  if (safePhoto(next.photo)) priv.photo = next.photo;
   const ops = [setOp("profiles/" + id, profile), setOp("people/" + id, priv)];
   if (!state.profiles[id]) ops.push(setOp("codes/" + next.code, {uid: id}));   // the first save claims the friend code
   return Backend.commit(ops.concat(extra || []))
@@ -292,7 +343,7 @@ async function freeCode() {
   }
   throw new Error("no free code");
 }
-async function createProfile(name, color, spot) {
+async function createProfile(name, color, spot, photo) {
   if (state.creating || state.pendingMe || state.profiles[state.myId]) return;
   state.creating = true;
   try {
@@ -300,7 +351,7 @@ async function createProfile(name, color, spot) {
     queueWrite({
       name: String(name).trim().slice(0, 16), color: safeColor(color), code,
       sharing: !!spot, spot: spot || null, free: 0, mood: null, note: null, noteAt: 0,
-      friends: {}, meets: [], plans: {}, rsvp: {}, createdAt: t, updatedAt: t
+      friends: {}, meets: [], plans: {}, rsvp: {}, photo: safePhoto(photo), createdAt: t, updatedAt: t
     });
     state.onboardShown = true;
     closeSheet();
@@ -315,6 +366,12 @@ function saveProfile(name, color) {
   if (!n) return toast(L.nameNeeded);
   changeMe(d => { d.name = n; d.color = safeColor(color); return d; });
   toast(L.saved, true);
+}
+/* photo: the new picture, or null to remove it. */
+function savePhoto(photo) {
+  const L = T[state.lang];
+  changeMe(d => { if (photo) d.photo = photo; else delete d.photo; return d; });
+  toast(photo ? L.photoSaved : L.photoGone, true);
 }
 function toggleShare() {
   const m = me(), L = T[state.lang];
@@ -455,7 +512,47 @@ function addPlan(p, aud, reshare) {
 function removePlan(id) {
   const key = planKeyOf(state.myId, id);
   const gone = Object.keys(state.sharesOut || {}).filter(sid => state.sharesOut[sid].plan === key).map(sid => delOp("shares/" + sid));
-  changeMe(d => { if (d.plans) delete d.plans[id]; return d; }, [delOp("plans/" + key), ...gone]);
+  changeMe(d => { if (d.plans) delete d.plans[id]; return d; }, [delOp("plans/" + key), ...gone, ...cantFor(id).map(x => delOp("declines/" + key + "_" + x.by))]);
+}
+/* "Can't make it": an answer to someone's plan, with a reason if the person writes one. It is its own document,
+   declines/<plan>_<uid>, which only its writer and the plan's host can read, so the reason is not shown to the other guests. */
+const CANT_MAX = 200;
+function listenDeclines() {
+  // An answer to a plan that has ended is removed as soon as it is read, so opening the app is enough.
+  const current = rows => rows.filter(r => r.data.until > now() || void Backend.commit([delOp("declines/" + r.id)]).catch(() => {}));
+  const listen = (field, take) => Backend.watchQuery("declines", field, state.myId, rows => { take(current(rows)); renderAll(); },
+    () => setTimeout(() => listen(field, take), RETRY_MS));
+  listen("by", rows => { state.cantOut = {}; for (const r of rows) state.cantOut[r.data.plan] = r.data; });
+  listen("owner", rows => {
+    state.cantIn = {};
+    for (const r of rows) state.cantIn[r.id] = r.data;
+    ensureOthers(rows.map(r => r.data.by));
+  });
+}
+const myCant = (id, owner) => state.cantOut[planKeyOf(owner, id)] || null;
+/* The answers to one of our plans, oldest first, without people we blocked or who are coming after all. */
+function cantFor(id) {
+  const key = planKeyOf(state.myId, id), going = (state.planDocs[key] || {}).going || {};
+  return Object.values(state.cantIn).filter(x => x.plan === key && !isBlocked(x.by) && !going[x.by]).sort((a, b) => a.at - b.at);
+}
+function declinePlan(id, owner, raw) {
+  const L = T[state.lang], m = me(), x = findPlan({id, owner}), key = planKeyOf(owner, id), doc = state.planDocs[key];
+  if (!m || !x || x.mine) return toast(L.saveFail);
+  const op = setOp("declines/" + key + "_" + state.myId, {by: state.myId, owner, plan: key, planId: id,
+    text: String(raw || "").trim().slice(0, CANT_MAX), until: x.end, at: now()});
+  if (doc && doc.going && doc.going[state.myId]) {   // we had said we are coming: that is taken back in the same batch
+    const going = Object.assign({}, doc.going);
+    delete going[state.myId];
+    changeMe(d => { if (d.rsvp) delete d.rsvp[id]; return d; }, [setOp("plans/" + key, Object.assign({}, doc, {going})), op]);
+    writeChain = writeChain.then(() => { if (myCant(id, owner)) toast(L.cantSent, true); });
+    return;
+  }
+  writeChain = writeChain.then(() => Backend.commit([op]).then(() => toast(L.cantSent, true)).catch(onWriteError));
+}
+function undoDecline(id, owner) {
+  const L = T[state.lang];
+  writeChain = writeChain.then(() => Backend.commit([delOp("declines/" + planKeyOf(owner, id) + "_" + state.myId)])
+    .then(() => toast(L.cantUndone, true)).catch(onWriteError));
 }
 /* Plans friends passed on to us: copies in shares/ that are sent to us. A copy ends with its plan. */
 function listenShares() {
@@ -479,10 +576,11 @@ function sharedPlans() {
   const t = now(), out = [];
   for (const sid of Object.keys(state.shares || {})) {
     const s = state.shares[sid];
-    if (!s || !(s.until > t)) continue;
+    if (!s || !(s.until > t) || isBlocked(s.owner) || isBlocked(s.by)) continue;
     ensureOthers([s.owner, s.by]);
+    const doc = state.planDocs[planKeyOf(s.owner, s.planId)];   // the copy has no map spot; the plan's own record does
     out.push({id: s.planId, owner: s.owner, mine: false, shared: true, sharedBy: s.by,
-      p: {title: s.title, day: s.day, from: s.start, to: s.toTime, place: s.place, reshare: false},
+      p: {title: s.title, day: s.day, from: s.start, to: s.toTime, place: s.place, spot: (doc && doc.spot) || null, reshare: false},
       end: s.until, going: goingIds(s.planId, s.owner)});
   }
   return out;
@@ -492,13 +590,18 @@ function sharePlan(x, ids) {
   const L = T[state.lang];
   if (!me() || x.mine || !x.p.reshare || !ids.length) return;
   const key = planKeyOf(x.owner, x.id);
+  // One write per friend: a copy that is refused does not stop the others.
   const ops = ids.map(to => setOp("shares/" + key + "_" + to, {
     by: state.myId, to, owner: x.owner, plan: key, planId: x.id, title: x.p.title, day: x.p.day,
     start: x.p.from, toTime: x.p.to || null, place: x.p.place || null, until: x.end, createdAt: now()
   }));
-  writeChain = writeChain.then(() => Backend.commit(ops)
-    .then(() => toast(L.planShareDone, true))
-    .catch(onWriteError));
+  writeChain = writeChain.then(async () => {
+    const done = await Promise.allSettled(ops.map(op => Backend.commit([op])));
+    const failed = done.filter(r => r.status === "rejected");
+    if (!failed.length) return toast(L.planShareDone, true);
+    if (failed.length === ops.length) return onWriteError(failed[0].reason);
+    toast(L.planSharePart);
+  });
 }
 function toggleGoing(id, owner, end) {
   const m = me(), L = T[state.lang];
@@ -515,7 +618,7 @@ function toggleGoing(id, owner, end) {
     if (on) delete rsvp[id]; else rsvp[id] = {owner, end};
     d.rsvp = rsvp;
     return d;
-  }, [setOp("plans/" + key, Object.assign({}, doc, {going}))]);   // the whole document is replaced, so it is sent whole
+  }, [...(!on && myCant(id, owner) ? [delOp("declines/" + key + "_" + state.myId)] : []), setOp("plans/" + key, Object.assign({}, doc, {going}))]);   // the whole document is replaced, so it is sent whole
 }
 /* Plans we may see: our own and those of mutual friends. Ended plans are left out. */
 function planList() {
@@ -534,6 +637,12 @@ function planList() {
   const seen = new Set(out.map(x => x.owner + "_" + x.id));
   for (const s of sharedPlans()) if (!seen.has(s.owner + "_" + s.id)) out.push(s);
   return out.sort((a, b) => (a.p.day + "T" + a.p.from).localeCompare(b.p.day + "T" + b.p.from));
+}
+const findPlan = ref => (ref && planList().find(x => x.id === ref.id && x.owner === ref.owner)) || null;
+/* The plan's place on the map, or null. It comes from another person's document, so it is checked before use. */
+function planSpot(p) {
+  const s = p && p.spot;
+  return s && Number.isFinite(s.x) && Number.isFinite(s.y) && inArea(s) ? {x: s.x, y: s.y} : null;
 }
 /* Who is going, from the plan's own record plans/<key>. Anyone who can see the plan can see who is going, so people who
    are not our friends can be listed too; their name comes from their profile (see ensureOthers). */
@@ -708,7 +817,7 @@ function onInbox(rows) {
     if (r.data.at + MSG_TTL < cutoff) { Backend.commit([delOp("messages/" + r.id)]).catch(() => {}); continue; }   // too old: remove it
     next[r.id] = r.data;
   }
-  if (msgSeen) for (const id of Object.keys(next)) if (!msgSeen.has(id)) toast(T[state.lang].msgFrom(nameOf(next[id].from)), true);
+  if (msgSeen) for (const id of Object.keys(next)) if (!msgSeen.has(id) && !isBlocked(next[id].from)) toast(T[state.lang].msgFrom(nameOf(next[id].from)), true);
   msgSeen = new Set(Object.keys(next));
   state.inbox = next;
   renderAll();
@@ -745,12 +854,13 @@ function dropExpired() {
   for (const k of Object.keys(state.inbox)) if (state.inbox[k].at + MSG_TTL < cutoff) dropMessage(k);
   // A copy that reached us ends with its plan; we remove it, so the list does not keep old ones.
   const ended = Object.keys(state.shares || {}).filter(sid => !(state.shares[sid].until > cutoff));
+  for (const x of [...Object.values(state.cantOut), ...Object.values(state.cantIn)]) if (!(x.until > cutoff)) Backend.commit([delOp("declines/" + x.plan + "_" + x.by)]).catch(() => {});
   if (ended.length) writeChain = writeChain.then(() => Backend.commit(ended.map(sid => delOp("shares/" + sid))).catch(() => {}));
 }
 /* Our received messages that have not expired, oldest first, each with its document id. An expired one is left out at once,
    even before the listener removes it, so the 24-hour limit holds while the app stays open. */
 const liveInbox = () => Object.keys(state.inbox)
-  .filter(k => state.inbox[k].at + MSG_TTL > now())
+  .filter(k => state.inbox[k].at + MSG_TTL > now() && !isBlocked(state.inbox[k].from))
   .map(k => ({id: k, ...state.inbox[k]}))
   .sort((a, b) => a.at - b.at);
 const unreadFrom = id => liveInbox().filter(x => x.from === id && !x.read);
@@ -825,6 +935,94 @@ function removeFriend(id) {
   changeMe(d => { if (d.friends) delete d.friends[id]; return d; }, extra);
   if (groupsOf(id).length) clearGroups(id);   // a removed friend leaves their group too
 }
+/* Blocking. Our list is in blocks/<uid>, which only we can read, so nobody is told. The friendship ends, and that closes our
+   location, notes, plans and picture to them (firebase/firestore.rules). Requests they send later are not shown, and the rules
+   refuse a copy of our plans that a common friend would pass on to them. */
+function listenBlocks() {
+  Backend.watchDoc("blocks/" + state.myId, s => {
+    state.blocks = (s.exists && s.data && s.data.of) || {};
+    ensureWatchers();
+    renderAll();
+  }, () => setTimeout(listenBlocks, RETRY_MS));
+}
+function blockPerson(id) {
+  const L = T[state.lang], name = knownName(id).slice(0, 16);
+  if (!me() || id === state.myId || isBlocked(id)) return;
+  writeChain = writeChain.then(async () => {
+    const of = Object.assign({}, state.blocks, {[id]: {name, at: now()}});
+    await Backend.commit([setOp("blocks/" + state.myId, {of})]);
+    // Our marks in their plans go first: the rules allow that only while we are still friends.
+    const theirs = {}, rsvp = (me() || {}).rsvp || {};
+    for (const pid of Object.keys(rsvp)) if (rsvp[pid].owner === id) theirs[pid] = rsvp[pid];
+    await leaveJoinedPlans(state.myId, theirs);
+    state.blocks = of;
+    if (state.route === id) state.route = null;
+    changeMe(d => {
+      if (d.friends) delete d.friends[id];
+      if (d.joinFree) delete d.joinFree[id];
+      for (const pid of Object.keys(theirs)) delete d.rsvp[pid];
+      return d;
+    }, [delOp("invites/" + id + "_" + state.myId), delOp("invites/" + state.myId + "_" + id)]);
+    writeChain = writeChain.then(() => clearBetween(id));
+    toast(L.blocked, true);
+  }).catch(onWriteError);
+}
+/* What is left between us and a person we blocked: messages, copies of plans, their marks in our plans, their groups. Each is
+   its own write, so one that is already gone does not stop the rest. */
+async function clearBetween(id) {
+  const mine = state.myId, ops = [];
+  const passedOn = await Backend.getQuery("shares", "by", mine).catch(() => []);
+  for (const r of passedOn) if (r.data.to === id) ops.push(delOp("shares/" + r.id));
+  for (const sid of Object.keys(state.shares)) if (state.shares[sid].by === id || state.shares[sid].owner === id) ops.push(delOp("shares/" + sid));
+  for (const sid of Object.keys(state.sharesOut)) if (state.sharesOut[sid].to === id) ops.push(delOp("shares/" + sid));
+  for (const k of Object.keys(state.inbox)) if (state.inbox[k].from === id) ops.push(delOp("messages/" + k));
+  for (const k of Object.keys(state.sent)) if (state.sent[k].to === id) ops.push(delOp("messages/" + k));
+  for (const x of [...Object.values(state.cantOut), ...Object.values(state.cantIn)]) if (x.owner === id || x.by === id) ops.push(delOp("declines/" + x.plan + "_" + x.by));
+  for (const key of Object.keys(state.planDocs)) {
+    const doc = state.planDocs[key];
+    if (doc.owner !== mine || !doc.going || !doc.going[id]) continue;
+    const going = Object.assign({}, doc.going);
+    delete going[id];
+    ops.push(setOp("plans/" + key, Object.assign({}, doc, {going})));
+  }
+  if (groupsOf(id).length) {
+    const of = {};
+    for (const k of Object.keys(state.groups)) if (k !== id && groupsOf(k).length) of[k] = groupsOf(k);
+    ops.push(setOp("groups/" + mine, {of, names: state.groupList}));
+  }
+  await Promise.all(ops.map(op => Backend.commit([op]).catch(() => {})));
+}
+function unblockPerson(id) {
+  const L = T[state.lang];
+  writeChain = writeChain.then(async () => {
+    const of = Object.assign({}, state.blocks);
+    delete of[id];
+    await Backend.commit([Object.keys(of).length ? setOp("blocks/" + state.myId, {of}) : delOp("blocks/" + state.myId)]);
+    state.blocks = of;
+    ensureWatchers();
+    renderAll();
+    toast(L.unblocked, true);
+    if (state.sheet === "me" && $("blockList")) $("blockList").outerHTML = blockListHTML();
+  }).catch(onWriteError);
+}
+/* Reports go to reports/, which no app can read; the person who runs Pulse reads them in the Firebase console. What the reporter
+   can see of the person now is copied in, because a message or a note is gone after a day. */
+const REPORT_REASONS = ["harass", "sexual", "picture", "spam", "fake", "other"], REPORT_MAX = 300;
+function sendReport(r, raw) {
+  const L = T[state.lang], id = r.id, f = state.people[id] || {}, seen = [];
+  if (hasFresh(f) && f.note) seen.push("note: " + f.note);
+  for (const x of liveInbox().filter(x => x.from === id).slice(-3)) seen.push("message: " + x.text);
+  for (const x of Object.values(state.cantIn).filter(x => x.by === id && x.text).slice(-3)) seen.push("cannot come: " + x.text);
+  for (const x of planList().filter(x => x.owner === id).slice(0, 5)) seen.push("plan: " + x.p.title + (x.p.place ? " / " + x.p.place : ""));
+  const data = {by: state.myId, about: id, name: r.name, reason: r.reason, text: String(raw || "").trim().slice(0, REPORT_MAX),
+    seen: seen.join("\n").slice(0, 1000), at: new Date().toISOString(), lang: state.lang};
+  if (safePhoto(f.photo)) data.photo = f.photo;
+  const rid = "r" + now().toString(36) + Math.random().toString(36).slice(2, 7);
+  writeChain = writeChain.then(() => Backend.commit([setOp("reports/" + rid, data)])
+    .then(() => { if (state.sheet === "report") closeSheet(); toast(L.reportSent, true); })
+    .catch(onWriteError));
+  if (r.block) blockPerson(id);   // queued behind the report
+}
 async function addByCode(raw) {
   const L = T[state.lang], m = me();
   const code = String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -834,6 +1032,7 @@ async function addByCode(raw) {
   try { found = await Backend.getDoc("codes/" + code); } catch (e) { return toast(L.saveFail); }
   if (!found || found.uid === state.myId) return toast(L.notFound);
   const id = found.uid;
+  if (isBlocked(id)) return toast(L.blockedAdd);
   if (isMutual(id)) return toast(L.already);   // a one-sided request can be sent again, e.g. after they removed us
   if (!state.profiles[id]) {
     try {
@@ -867,8 +1066,10 @@ function startPlacing(mode) {
 function cancelPlacing() {
   const was = state.placing;
   state.placing = null;
+  if (was === "plan") state.view = "plans";
   renderAll();
   if (was === "onboard") openOnboard();
+  if (was === "plan") openPlanForm(state.planDraft);
 }
 function snapSpot(x, y) {
   const lon = Math.round(xToLon(x) / GRID) * GRID, lat = Math.round(yToLat(y) / GRID) * GRID;
@@ -882,7 +1083,8 @@ function spotFromLatLon(lat, lon) {
 function placeSpot(x, y) {
   const mode = state.placing;
   if (!mode) return;
-  const spot = snapSpot(x, y);
+  // A person's own spot is rounded to the grid; a plan's place is where the organiser taps, so friends find it.
+  const spot = mode === "plan" ? {x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100} : snapSpot(x, y);
   if (!inArea(spot)) return toast(T[state.lang].farArea);
   applySpot(mode, spot);
 }
@@ -890,6 +1092,7 @@ function applySpot(mode, spot) {
   const L = T[state.lang];
   state.placing = null;
   if (mode === "onboard") { state.draft.spot = spot; renderAll(); return openOnboard(); }
+  if (mode === "plan") { state.planDraft.spot = spot; state.view = "plans"; renderAll(); return openPlanForm(state.planDraft); }
   changeMe(d => { d.spot = spot; d.sharing = true; return d; });
   toast(L.shareOnToast, true);
   renderAll();
@@ -910,6 +1113,36 @@ function useGps(mode) {
   );
 }
 
+/* Our marks in other people's plan records ("going"). The rules let a joiner change only their own entry, and only as a
+   mutual friend, and they read our people document, so this runs before that document is deleted. A refused write is skipped. */
+function leaveJoinedPlans(id, rsvp) {
+  return Promise.all(Object.keys(rsvp || {}).map(pid => {
+    const mark = rsvp[pid];
+    if (!mark || !mark.owner) return null;
+    const key = planKeyOf(mark.owner, pid), doc = state.planDocs[key];
+    if (!doc || !doc.going || !doc.going[id]) return null;
+    const going = Object.assign({}, doc.going);
+    delete going[id];
+    return Backend.commit([setOp("plans/" + key, Object.assign({}, doc, {going}))]).catch(() => {});
+  }));
+}
+/* What the batch in wipeMe cannot reach, then the anonymous account. The rules let us delete, at any time, a shared copy
+   that we sent, received or own, and any message we sent or received. Each delete is its own write, so one refusal (a copy
+   that is already gone, say) does not stop the rest. The account goes last: once it is deleted, the rules refuse everything.
+   If Firebase deletes the account, the page reloads as a new visitor. */
+async function clearLeftovers(id) {
+  const rows = async (path, field) => { try { return await Backend.getQuery(path, field, id); } catch (e) { return []; } };
+  const paths = new Set();
+  for (const field of ["to", "by", "owner"]) for (const r of await rows("shares", field)) paths.add("shares/" + r.id);
+  for (const field of ["by", "owner"]) for (const r of await rows("declines", field)) paths.add("declines/" + r.id);
+  for (const field of ["to", "from"]) for (const r of await rows("messages", field)) paths.add("messages/" + r.id);
+  await Promise.all([
+    Backend.commit([delOp("groups/" + id)]).catch(() => {}),
+    Backend.commit([delOp("blocks/" + id)]).catch(() => {}),
+    ...[...paths].map(path => Backend.commit([delOp(path)]).catch(() => {}))
+  ]);
+  if (await Backend.deleteAccount()) location.reload();
+}
 function wipeMe() {
   const L = T[state.lang], id = state.myId, prof = state.profiles[id];
   if (!prof) return;
@@ -917,17 +1150,18 @@ function wipeMe() {
   for (const pid of Object.keys((me() || {}).plans || {})) extra.push(delOp("plans/" + planKeyOf(id, pid)));
   for (const k of Object.keys(state.invOut)) extra.push(delOp("invites/" + id + "_" + k));
   for (const k of Object.keys(state.invIn)) extra.push(delOp("invites/" + k + "_" + id));
-  writeChain = writeChain.then(() => Backend.commit(extra)
+  writeChain = writeChain.then(() => leaveJoinedPlans(id, (me() || {}).rsvp)).then(() => Backend.commit(extra)
     .then(() => {
       delete state.profiles[id]; delete state.priv[id]; delete state.notes[id];
       localStorage.removeItem(PUSH_MARK_KEY); pushStarted = false;   // the token row is gone, so the next render saves it again
-      state.pendingMe = null; state.fixedUp = false; state.wipeArmed = false; state.inbox = {}; state.sent = {};
+      state.pendingMe = null; state.fixedUp = false; state.wipeArmed = false; state.inbox = {}; state.sent = {}; state.blocks = {}; state.cantOut = {}; state.cantIn = {};
       state.view = "map"; state.planArm = null;
       state.draft = {name: "", color: PALETTE[1], spot: null};
       state.onboardShown = true;
       rebuildPeople();
       closeSheet(); toast(L.wiped, true); openOnboard();
     })
+    .then(() => clearLeftovers(id))
     .catch(onWriteError)
     .finally(renderAll));
 }

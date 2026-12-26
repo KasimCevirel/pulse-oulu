@@ -49,6 +49,24 @@ service cloud.firestore {
         && audAllows(data.owner, plan.aud);
     }
 
+    // A profile picture is a small JPEG kept as text. It sits in the private document, so only mutual friends can read it.
+    function photoOk(data) {
+      return !('photo' in data)
+        || (data.photo is string && data.photo.size() <= 40000 && data.photo.matches('data:image/jpeg;base64,[A-Za-z0-9+/=]+'));
+    }
+
+    // Whether this person has blocked the other one (blocks/<uid>). Someone who blocked nobody has no such document.
+    function hasBlocked(uid, other) {
+      return exists(/databases/$(database)/documents/blocks/$(uid))
+        && other in get(/databases/$(database)/documents/blocks/$(uid)).data.of;
+    }
+
+    // A plan may mark its place on the map: "spot" holds two map coordinates and nothing else.
+    function planSpotOk(plan) {
+      return !('spot' in plan)
+        || (plan.spot is map && plan.spot.keys().hasOnly(['x', 'y']) && plan.spot.x is number && plan.spot.y is number);
+    }
+
     // Profile: name, colour and friend code. Any signed-in visitor can read one by its id. Nobody can list them.
     match /profiles/{uid} {
       allow get: if signedIn();
@@ -70,7 +88,7 @@ service cloud.firestore {
       allow delete: if signedIn() && resource.data.uid == request.auth.uid;
     }
 
-    // Private data: location, Free Now, friends, meetings and an index of our plans (ids and end times only). The note
+    // Private data: profile picture, location, Free Now, friends, meetings and an index of our plans (ids and end times only). The note
     // is in notes/ and the plan details are in plans/. Only the owner and mutual friends can read this document.
     match /people/{uid} {
       allow get: if signedIn() && (
@@ -80,7 +98,8 @@ service cloud.firestore {
       );
       allow create, update: if signedIn()
         && request.auth.uid == uid
-        && request.resource.data.sharing is bool;
+        && request.resource.data.sharing is bool
+        && photoOk(request.resource.data);
       allow delete: if signedIn() && request.auth.uid == uid;
     }
 
@@ -130,11 +149,11 @@ service cloud.firestore {
       allow update: if signedIn() && request.auth.uid == resource.data.to
         && request.resource.data.read == true
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
-      // The receiver may clear a message at any time. The sender may clear their own only after it has expired (24 hours),
-      // so the app can remove old messages from both sides.
+      // The receiver or the sender may clear a message at any time. Deleting an account uses this to remove the messages
+      // it sent and received, so nothing is left behind when the account goes.
       allow delete: if signedIn() && (
         request.auth.uid == resource.data.to
-        || (request.auth.uid == resource.data.from && resource.data.at + 86400000 < request.time.toMillis())
+        || request.auth.uid == resource.data.from
       );
     }
 
@@ -204,8 +223,9 @@ service cloud.firestore {
       );
       allow create: if signedIn()
         && request.resource.data.owner == request.auth.uid
-        && request.resource.data.keys().hasOnly(['owner', 'going', 'title', 'day', 'from', 'to', 'place', 'at', 'aud', 'reshare', 'until'])
+        && request.resource.data.keys().hasOnly(['owner', 'going', 'title', 'day', 'from', 'to', 'place', 'spot', 'at', 'aud', 'reshare', 'until'])
         && request.resource.data.going.size() == 0
+        && planSpotOk(request.resource.data)
         && request.resource.data.title is string
         && request.resource.data.title.size() <= 40
         && request.resource.data.aud.mode in ['all', 'me', 'people', 'group', 'custom']
@@ -214,7 +234,8 @@ service cloud.firestore {
         && (!('until' in request.resource.data) || request.resource.data.until is number);
       allow update: if signedIn()
         && request.resource.data.owner == resource.data.owner
-        && request.resource.data.keys().hasOnly(['owner', 'going', 'title', 'day', 'from', 'to', 'place', 'at', 'aud', 'reshare', 'until'])
+        && planSpotOk(request.resource.data)
+        && request.resource.data.keys().hasOnly(['owner', 'going', 'title', 'day', 'from', 'to', 'place', 'spot', 'at', 'aud', 'reshare', 'until'])
         && (
           request.auth.uid == resource.data.owner ||
           (
@@ -256,10 +277,73 @@ service cloud.firestore {
         && request.resource.data.by in get(/databases/$(database)/documents/people/$(request.resource.data.owner)).data.friends
         && request.resource.data.owner in get(/databases/$(database)/documents/people/$(request.resource.data.by)).data.friends
         && request.resource.data.to in get(/databases/$(database)/documents/people/$(request.resource.data.by)).data.friends
-        && request.auth.uid in get(/databases/$(database)/documents/people/$(request.resource.data.to)).data.friends;
+        && request.auth.uid in get(/databases/$(database)/documents/people/$(request.resource.data.to)).data.friends
+        && !hasBlocked(request.resource.data.owner, request.resource.data.to);
       allow delete: if signedIn() && (
         request.auth.uid == resource.data.owner || request.auth.uid == resource.data.by || request.auth.uid == resource.data.to
       );
+    }
+
+    // "Can't make it": an answer to a plan, with an optional reason. The document id is <plan>_<uid>. Only its writer and the
+    // plan's host can read it, so the other guests do not see the reason. Anyone who can see the plan can answer it, except
+    // someone its host has blocked. The writer can change it or take it back; the host's app removes it with the plan.
+    function declineOk(plan, data) {
+      return plan.owner == data.owner
+        && ((
+            request.auth.uid in get(/databases/$(database)/documents/people/$(data.owner)).data.friends &&
+            data.owner in get(/databases/$(database)/documents/people/$(request.auth.uid)).data.friends &&
+            (!('aud' in plan) || audAllows(data.owner, plan.aud))
+          ) ||
+          get(/databases/$(database)/documents/shares/$(data.plan + '_' + request.auth.uid)).data.until > request.time.toMillis());
+    }
+    match /declines/{declineId} {
+      allow get, list: if signedIn() && (request.auth.uid == resource.data.by || request.auth.uid == resource.data.owner);
+      allow create, update: if signedIn()
+        && request.resource.data.keys().hasOnly(['by', 'owner', 'plan', 'planId', 'text', 'until', 'at'])
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.owner != request.auth.uid
+        && request.resource.data.plan == request.resource.data.owner + '_' + request.resource.data.planId
+        && declineId == request.resource.data.plan + '_' + request.auth.uid
+        && request.resource.data.text is string
+        && request.resource.data.text.size() <= 200
+        && request.resource.data.until is number
+        && request.resource.data.at is number
+        && !hasBlocked(request.resource.data.owner, request.auth.uid)
+        && declineOk(get(/databases/$(database)/documents/plans/$(request.resource.data.plan)).data, request.resource.data);
+      allow delete: if signedIn() && (resource == null || request.auth.uid == resource.data.by || request.auth.uid == resource.data.owner);
+    }
+
+    // The people someone has blocked: id -> {name, at}. Only that person can read or write it, so nobody learns they are blocked.
+    // Blocking also ends the friendship, which closes location, notes, plans and picture through the rules above. A copy of
+    // a plan cannot be passed on to someone its owner has blocked (see shares/).
+    match /blocks/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['of'])
+        && request.resource.data.of is map
+        && request.resource.data.of.size() <= 500;
+      allow delete: if signedIn() && request.auth.uid == uid;
+    }
+
+    // Reports about a person. Anyone signed in can send one in their own name. No app can read, change or delete them; the
+    // person who runs Pulse reads them in the Firebase console and deletes them once handled.
+    match /reports/{reportId} {
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['by', 'about', 'name', 'reason', 'text', 'seen', 'photo', 'at', 'lang'])
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.about is string
+        && request.resource.data.about.size() <= 128
+        && request.resource.data.about != request.auth.uid
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 16
+        && request.resource.data.reason in ['harass', 'sexual', 'picture', 'spam', 'fake', 'other']
+        && request.resource.data.text is string
+        && request.resource.data.text.size() <= 300
+        && request.resource.data.seen is string
+        && request.resource.data.seen.size() <= 1000
+        && photoOk(request.resource.data)
+        && request.resource.data.at is string
+        && request.resource.data.lang in ['fi', 'tr', 'en'];
     }
 
     // Feedback from users: anyone signed in can add one. The app never reads, changes or deletes it; the owner reads it

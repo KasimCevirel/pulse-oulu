@@ -31,23 +31,61 @@ function pinHTML(id) {
   const nm = String(f.name || T[state.lang].unknown);
   const cls = "pin" + (state.sel === id ? " sel" : "") + (isFree(f) ? " free" : "");
   const emo = hasFresh(f) && safeMood(f.mood) ? `<span class="emo">${MOODS[f.mood]}</span>` : "";
-  return `<button class="${cls}" data-id="${esc(id)}" style="transform:translate(${p.x - 17}px,${p.y - 17}px)" aria-label="${esc(nm)}"><span class="face" style="background:${safeColor(f.color)}">${esc(initials(nm))}</span>${emo}<span class="pname">${esc(nm)}</span></button>`;
+  return `<button class="${cls}" data-id="${esc(id)}" style="transform:translate(${p.x - 17}px,${p.y - 17}px)" aria-label="${esc(nm)}">${avatar("face", {name: nm, color: f.color, photo: f.photo})}${emo}<span class="pname">${esc(nm)}</span></button>`;
 }
 
 function mePinHTML(m) {
   const L = T[state.lang], p = toScreen(m.spot.x, m.spot.y);
   const cls = "pin me" + (isFree(m) ? " free" : "");
   const emo = hasFresh(m) && safeMood(m.mood) ? `<span class="emo">${MOODS[m.mood]}</span>` : "";
-  return `<button class="${cls}" data-id="me" style="transform:translate(${p.x - 17}px,${p.y - 17}px)" aria-label="${esc(L.you)}"><span class="face" style="background:${safeColor(m.color)}">${esc(initials(m.name))}</span>${emo}<span class="pname">${esc(L.you)}</span></button>`;
+  return `<button class="${cls}" data-id="me" style="transform:translate(${p.x - 17}px,${p.y - 17}px)" aria-label="${esc(L.you)}">${avatar("face", m)}${emo}<span class="pname">${esc(L.you)}</span></button>`;
+}
+
+/* A business (js/places.js): its logo in a rounded square, so it is not mistaken for a person. */
+for (const b of PLACES) b.spot = {x: lonToX(b.lon), y: latToY(b.lat)};
+function bizPinHTML(b) {
+  const p = toScreen(b.spot.x, b.spot.y);
+  return `<button class="pin bizpin" type="button" data-id="${esc(b.id)}" style="transform:translate(${p.x - 19}px,${p.y - 19}px)" aria-label="${esc(b.name)}"><img src="${esc(b.logo)}" alt="" draggable="false"><span class="pname">${esc(b.name)}</span></button>`;
+}
+
+/* The place of a plan: a drop whose tip is on the spot. */
+const DROP = `<svg width="34" height="42" viewBox="0 0 34 42" aria-hidden="true"><path d="M17 41S32 26.5 32 16A15 15 0 1 0 2 16c0 10.5 15 25 15 25z" style="fill:var(--accent);stroke:var(--surface)" stroke-width="2.5"/><circle cx="17" cy="16" r="5.5" style="fill:var(--accent-fg)"/></svg>`;
+function planPinHTML(plan) {
+  const p = toScreen(plan.spot.x, plan.spot.y), nm = plan.title || T[state.lang].planMarked;
+  return `<button class="pin planpin" type="button" data-id="plan" style="transform:translate(${p.x - 17}px,${p.y - 41}px)" aria-label="${esc(nm)}">${DROP}<span class="pname">${esc(nm)}</span></button>`;
+}
+/* Moves the view to a spot, close enough to read the streets. */
+function centreOn(spot) { V.cx = spot.x; V.cy = spot.y; V.s = Math.max(V.s, 4); clampView(); }
+
+/* The small map in a plan's details. One map is kept and moved into the open sheet, because the sheet is redrawn often. */
+let mini = null, miniEl = null, miniKey = "";
+function placeMini(slot, spot) {
+  if (!slot || !window.maplibregl) return;
+  const key = isDark() ? "dark" : "light", camera = {center: [xToLon(spot.x), yToLat(spot.y)], zoom: 14.5};
+  if (!miniEl) { miniEl = document.createElement("div"); miniEl.className = "minimap-gl"; }
+  slot.appendChild(miniEl);
+  if (!mini) {
+    try { mini = new maplibregl.Map({container: miniEl, style: MAP_STYLES[key], ...camera, interactive: false, attributionControl: false, fadeDuration: 0}); miniKey = key; }
+    catch (e) { mini = null; }
+    return;
+  }
+  if (miniKey !== key) { miniKey = key; mini.setStyle(MAP_STYLES[key]); }
+  mini.resize();
+  mini.jumpTo(camera);
 }
 
 function renderMap() {
   V.vw = mapEl.clientWidth; V.vh = mapEl.clientHeight;
   if (liveMap) liveMap.jumpTo(cameraOf());
   const m = me();
-  let html = visibleIds().map(pinHTML).join("");
+  // Businesses come first, so people are drawn over them. They are hidden while someone marks their own spot.
+  let html = me() && (!state.placing || state.placing === "plan") ? PLACES.map(bizPinHTML).join("") : "";
+  html += visibleIds().map(pinHTML).join("");
   if (m && m.sharing && m.spot) html += mePinHTML(m);
+  const plan = state.placing === "plan" ? state.planDraft : state.placing ? null : state.planPin;
+  if (plan && plan.spot) html += planPinHTML(plan);
   $("pins").innerHTML = html;
+  $("pins").classList.toggle("still", state.placing === "plan");   // pins let taps through while a plan's place is picked
   drawRoute(m);
 }
 

@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="index, follow" />
+<title>Pulse: tietosuojaseloste · Gizlilik politikası · Privacy policy</title>
+<link rel="icon" href="img/icon.png" type="image/png" />
+<!--
+  TASLAK. Yayımlamadan önce:
+  1. Sarı alanları doldurun: veri sorumlusu, e-posta adresi, Firebase bölgesi.
+  2. Silme kodu ve Firestore kuralı güncellendi (js/data.js, js/backend.js, firebase/firestore.rules). Kural Firebase
+     konsolunda yayımlanmalı; yüklendikten sonra gerçek Firebase üzerinde denenmeli. Bu sayfa kalan sınırları anlatır:
+     arkadaşların listelerindeki teknik kimlik ve anonim hesabın Firebase tarafından silinebilmesi. Kurallar değişirse bu bölüm güncellenmeli.
+  3. Fince metni Fince bilen biri kontrol etsin.
+  4. Hukuki inceleme yapılsın (GDPR ve Türkiye KVKK).
+  5. 13 yaş sınırını onaylayın.
+-->
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, "Segoe UI", Figtree, Arial, sans-serif; line-height: 1.65; max-width: 44rem; margin: 0 auto; padding: 1.25rem 1.1rem 4rem; color: #15202A; background: #FFFFFF; }
+  h1 { font-size: 1.7rem; margin: .3rem 0 .4rem; }
+  h2 { font-size: 1.35rem; margin: 0 0 .6rem; }
+  h3 { font-size: 1.02rem; margin: 1.35rem 0 .35rem; }
+  nav { font-size: .95rem; margin-bottom: .5rem; }
+  nav a, section a { color: #2A72C4; font-weight: 600; }
+  section { border-top: 1px solid #D3DCE3; margin-top: 2.2rem; padding-top: .9rem; }
+  ul { padding-left: 1.2rem; }
+  li { margin: .25rem 0; }
+  .ph { background: #FFF1B8; color: #15202A; padding: 0 .25em; border-radius: 4px; }
+  @media (prefers-color-scheme: dark) {
+    body { color: #E6ECF1; background: #0C131A; }
+    section { border-top-color: #2A3945; }
+    nav a, section a { color: #5AA9F0; }
+    .ph { background: #5C4B12; color: #FFF6D6; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Pulse</h1>
+  <nav aria-label="Kieli / Dil / Language"><a href="#fi">Suomi</a> · <a href="#tr">Türkçe</a> · <a href="#en">English</a> · <a href="./">Pulse</a></nav>
+</header>
+<main>
+
+<section id="fi" lang="fi">
+<h2>Tietosuojaseloste</h2>
+<p>Tämä seloste kertoo, mitä tietoja Pulse-sovellus käsittelee, miksi, kenelle tiedot näkyvät ja miten ne poistetaan.</p>
+
+<h3>1. Rekisterinpitäjä</h3>
+<p><span class="ph">[nimi tai yhteisön nimi]</span>. Yhteystiedot: <span class="ph">[sähköpostiosoite]</span>.</p>
+
+<h3>2. Käsiteltävät tiedot</h3>
+<ul>
+<li><strong>Profiili:</strong> nimimerkki (enintään 16 merkkiä), väri ja kaverikoodi sekä halutessasi profiilikuva. Kuvasta tallennetaan vain pieni kopio ilman kuvatiedoston sijainti- ja aikatietoja, ja voit poistaa sen milloin tahansa. Suosittelemme nimimerkkiä oikean nimen sijaan.</li>
+<li><strong>Sijainti:</strong> kun painat sijaintipainiketta, GPS-sijaintisi pyöristetään noin 110 metrin ruudukon pisteeksi. Raakoja GPS-koordinaatteja ei tallenneta. Sijainnin on oltava noin 20 km:n säteellä Oulun keskustasta.</li>
+<li><strong>Free Now:</strong> tilasi, jolla kerrot kavereille olevasi vapaa. Tila on voimassa 60 minuuttia. Kaverit voivat liittyä siihen ("Tulen"). Kun laitat sen päälle, kaverisi voivat saada ilmoituksen, jossa näkyy nimesi.</li>
+<li><strong>Kaverit:</strong> kaverilista, kaverikutsut ja kaveriryhmien nimet.</li>
+<li><strong>Muistiinpano:</strong> enintään 80 merkkiä ja mahdollinen mielialamerkintä.</li>
+<li><strong>Suunnitelmat:</strong> otsikko (enintään 40 merkkiä), päivä, kellonajat, paikka, kartalle merkitsemäsi kohta, näkyvyys ja osallistujat. Kohta tallennetaan tarkasti, joten älä merkitse kotiasi, jos et halua näyttää sitä. Jos ilmoitat, ettet pääse kaverin suunnitelmaan, tallennamme ilmoituksen ja mahdollisen viestisi (enintään 200 merkkiä). Vain suunnitelman järjestäjä näkee ne.</li>
+<li><strong>Tapaamiset:</strong> kun olet enintään 150 metrin päässä kaverista ja kirjaat tapaamisen, tallennetaan kaverin tunniste, aika ja pisteet. Viimeisimmät 200 kirjausta säilytetään.</li>
+<li><strong>Viestit:</strong> kaverille lähetetyt tai heiltä saadut enintään 200 merkin viestit.</li>
+<li><strong>Ilmoitustunnisteet:</strong> jos sallit ilmoitukset, laitteesi saa tunnisteen. Tunnisteita säilytetään enintään viidelle laitteelle.</li>
+<li><strong>Palaute:</strong> kirjoittamasi teksti (enintään 500 merkkiä), kirjoitusaika ja kieli. Palautteeseen ei tallenneta nimeä eikä tunnistetta.</li>
+<li><strong>Estot:</strong> estämiesi henkilöiden tunniste, nimi ja eston aika. Vain sinä näet ne, eikä estetylle ilmoiteta.</li>
+<li><strong>Ilmoitukset toisista käyttäjistä:</strong> sinun ja ilmoitetun henkilön tunniste, valitsemasi syy ja teksti (enintään 300 merkkiä), aika ja kieli sekä henkilön nimi, profiilikuva, muistiinpano, viimeiset viestit sinulle ja suunnitelmat siltä osin kuin näet ne.</li>
+<li><strong>Anonyymi kirjautuminen:</strong> sovellus kirjaa sinut Firebase-palveluun anonyymisti. Sähköpostiosoitetta tai salasanaa ei kysytä.</li>
+<li><strong>Selaimesi:</strong> kieli- ja ilmoitusasetukset tallennetaan vain laitteellesi.</li>
+</ul>
+
+<h3>3. Käsittelyn perusteet</h3>
+<ul>
+<li>Palvelun tarjoaminen: profiili, kaverit, suunnitelmat, muistiinpanot ja viestit (sopimus).</li>
+<li>Sijainti ja ilmoitukset: suostumuksesi. Voit perua suostumuksen milloin tahansa. Kun piilotat sijaintisi, sijaintisi, Free Now -tilasi ja muistiinpanosi poistuvat.</li>
+<li>Palaute: sovelluksen kehittämiseen (oikeutettu etu).</li>
+<li>Estot ja ilmoitukset: käyttäjien turvallisuus ja väärinkäytösten selvittäminen (oikeutettu etu).</li>
+</ul>
+
+<h3>4. Kenelle tiedot näkyvät</h3>
+<ul>
+<li><strong>Molemminpuoliset kaverit:</strong> profiilikuvasi näkyy vain molemminpuolisille kavereillesi. Sijaintisi, Free Now -tilasi, muistiinpanosi ja suunnitelmasi näkyvät vain molemminpuolisille kavereillesi ja vain siinä laajuudessa, jonka näkyvyysasetus sallii. Profiilisi nimi ja väri näkyvät kenelle tahansa, joka tuntee kaverikoodisi. Niitä ei voi selata listana.</li>
+<li><strong>Palveluntarjoajat:</strong> Google (Firebase: tietokanta, kirjautuminen ja ilmoitukset); GitHub (sivuston palvelin); OpenFreeMap (karttalaatat: IP-osoitteesi ja katselemasi alue lähetetään sille); Google Fonts sekä CDN-palvelut unpkg.com ja gstatic.com (kirjasimet ja ohjelmatiedostot: IP-osoitteesi lähetetään niille).</li>
+<li>Emme käytä mainontaa emmekä myy tietoja.</li>
+</ul>
+
+<h3>5. Säilytysajat</h3>
+<ul>
+<li>Profiili, kaverit ja tapaamiset: kunnes poistat tietosi.</li>
+<li>Sijainti: heti, kun piilotat sen.</li>
+<li>Free Now -tila: 60 minuuttia.</li>
+<li>Muistiinpano: 24 tuntia. Sen jälkeen kaverit eivät näe sitä, ja se poistetaan, kun avaat sovelluksen.</li>
+<li>Suunnitelma: kun se on päättynyt ja avaat sovelluksen, se poistetaan. Jaetut kopiot päättyvät suunnitelman mukana. Ilmoitus siitä, ettet pääse, poistetaan, kun suunnitelma on päättynyt ja sinä tai järjestäjä avaa sovelluksen.</li>
+<li>Viesti: 24 tuntia. Vanhentuneet viestit poistetaan.</li>
+<li>Kaverikutsu: kun se hyväksytään tai perutaan.</li>
+<li>Ilmoitustunnisteet: vanhentuneet tunnisteet poistetaan automaattisesti.</li>
+<li>Palaute: ei liity henkilöön, joten sitä ei poisteta tilin mukana. Pyynnöstä poistamme sen tekstin perusteella.</li>
+<li>Esto: kunnes poistat eston tai tietosi.</li>
+<li>Ilmoitus toisesta käyttäjästä: kunnes asia on käsitelty. Se ei poistu tilin mukana. Vain sovelluksen ylläpitäjä voi lukea sen.</li>
+</ul>
+
+<h3>6. Tietojen poistaminen</h3>
+<p><strong>Sovelluksessa:</strong> avaa profiili, paina "Poista tietoni" ja vahvista napauttamalla uudelleen. Silloin poistuvat profiilisi, kaverikoodisi, kaverilistasi, sijaintisi, Free Now -tilasi, muistiinpanosi, suunnitelmasi, kutsusi, kaveriryhmäsi, tapaamiskirjauksesi, jaetut kopiot, lähettämäsi ja saamasi viestit sekä ilmoitustunnisteesi. Osallistumisesi kaverien suunnitelmiin ja ilmoituksesi siitä, ettet pääse, poistetaan myös. Anonyymi tilisi poistetaan, jos Firebase sallii sen. Muuten tili jää ilman tietoja.</p>
+<p>Kavereidesi kaverilistoihin voi jäädä tekninen tunnisteesi ja kaverisuhteen alkamisaika, kunnes he poistavat sinut listaltaan. Tunnisteessa ei ole nimeäsi.</p>
+<p><strong>Ilman sovellusta:</strong> jos et pääse sovellukseen, lähetä pyyntö osoitteeseen <span class="ph">[sähköpostiosoite]</span>. Kirjoita profiilisi nimi ja kaverikoodisi, jos muistat sen. Vastaamme kuukauden kuluessa. Palautteen poistamista varten liitä teksti viestiin.</p>
+
+<h3>7. Oikeutesi</h3>
+<p>Sinulla on oikeus tutustua tietoihisi, pyytää niiden oikaisemista tai poistamista, rajoittaa käsittelyä, siirtää tiedot, vastustaa käsittelyä ja perua suostumus. Voit tehdä valituksen valvontaviranomaiselle. Suomessa se on Tietosuojavaltuutetun toimisto.</p>
+
+<h3>8. Lapset</h3>
+<p>Pulse ei ole tarkoitettu alle 13-vuotiaille. Jos huomaamme, että alle 13-vuotias on antanut tietojaan, poistamme ne.</p>
+
+<h3>9. Tietoturva ja tietojen sijainti</h3>
+<p>Yhteydet ovat salattuja (HTTPS). Tietokannan säännöt määräävät, kuka voi lukea kunkin tiedon. Tietokanta sijaitsee alueella <span class="ph">[Firebase-alue, esim. Eurooppa tai Yhdysvallat]</span>. Google voi käsitellä tietoja myös muissa maissa Googlen vakiosopimuslausekkeiden mukaisesti.</p>
+
+<h3>10. Muutokset</h3>
+<p>Päivitämme tätä selostetta tarvittaessa. Viimeisin päivitys: 26.12.2026.</p>
+</section>
+
+<section id="tr" lang="tr">
+<h2>Gizlilik politikası</h2>
+<p>Bu sayfa Pulse uygulamasının hangi verileri işlediğini, neden işlediğini, kimlerle paylaştığını ve nasıl silineceğini açıklar.</p>
+
+<h3>1. Veri sorumlusu</h3>
+<p><span class="ph">[ad veya kurum adı]</span>. İletişim: <span class="ph">[e-posta adresi]</span>.</p>
+
+<h3>2. İşlediğimiz veriler</h3>
+<ul>
+<li><strong>Profil:</strong> takma adınız (en fazla 16 karakter), renginiz, arkadaş kodunuz ve isterseniz profil resminiz. Resmin yalnızca küçük bir kopyası, dosyadaki konum ve zaman bilgileri olmadan kaydedilir; istediğiniz zaman silebilirsiniz. Gerçek adınız yerine takma ad kullanmanızı öneririz.</li>
+<li><strong>Konum:</strong> konum düğmesine bastığınızda GPS konumunuz yaklaşık 110 metrelik bir ızgara noktasına yuvarlanarak kaydedilir. Ham GPS koordinatları kaydedilmez. Konum, Oulu merkezine en fazla yaklaşık 20 km uzaklıkta olmalıdır.</li>
+<li><strong>Free Now:</strong> müsait olduğunuzu gösteren durumunuz. 60 dakika geçerlidir. Arkadaşlarınız "Katıl" ile bu duruma katılabilir. Açtığınızda arkadaşlarınıza adınızın yer aldığı bir bildirim gidebilir.</li>
+<li><strong>Arkadaşlar:</strong> arkadaş listeniz, arkadaşlık davetleriniz ve arkadaş gruplarınızın adları.</li>
+<li><strong>Not:</strong> en fazla 80 karakterlik notunuz ve varsa ruh hali işaretiniz.</li>
+<li><strong>Planlar:</strong> başlık (en fazla 40 karakter), gün, saat, yer, haritada işaretlediğiniz nokta, görünürlük ve katılımcılar. Nokta yuvarlanmadan kaydedilir; göstermek istemiyorsanız evinizi işaretlemeyin. Bir plana gelemeyeceğinizi bildirirseniz bu bildirim ve varsa mesajınız (en fazla 200 karakter) kaydedilir; bunları yalnızca planı düzenleyen kişi görür.</li>
+<li><strong>Buluşmalar:</strong> birbirinize 150 metre içinde olduğunuz bir arkadaşınızla buluşma kaydettiğinizde o arkadaşın kimliği, zaman ve puanlar. Son 200 kayıt tutulur.</li>
+<li><strong>Mesajlar:</strong> arkadaşlarınıza gönderdiğiniz ya da onlardan aldığınız en fazla 200 karakterlik kısa mesajlar.</li>
+<li><strong>Bildirim belirteçleri:</strong> bildirimlere izin verirseniz cihazınıza ait bir belirteç. En fazla 5 cihaz tutulur.</li>
+<li><strong>Geri bildirim:</strong> yazdığınız metin (en fazla 500 karakter), yazma zamanı ve dil. Adınız ya da kimliğiniz kaydedilmez.</li>
+<li><strong>Engellemeler:</strong> engellediğiniz kişilerin kimliği, adı ve engelleme zamanı. Bunları yalnızca siz görürsünüz; engellenen kişiye haber verilmez.</li>
+<li><strong>Şikayetler:</strong> sizin ve şikayet edilen kişinin kimliği, seçtiğiniz neden ve yazdığınız metin (en fazla 300 karakter), zaman ve dil; ayrıca görebildiğiniz kadarıyla kişinin adı, profil resmi, notu, size gönderdiği son mesajlar ve planları.</li>
+<li><strong>Anonim oturum:</strong> uygulama sizi Firebase'e anonim olarak giriş yaptırır. E-posta adresi veya şifre istenmez.</li>
+<li><strong>Tarayıcınız:</strong> dil ve bildirim tercihleriniz yalnızca cihazınızda saklanır.</li>
+</ul>
+
+<h3>3. İşleme dayanakları</h3>
+<ul>
+<li>Uygulamanın çalışması için: profil, arkadaşlık, plan, not ve mesajlar (sözleşmenin gereği).</li>
+<li>Konum ve bildirimler için açık rızanız. Rızanızı istediğiniz zaman geri alabilirsiniz. Konumunuzu gizlediğinizde konumunuz, Free Now durumunuz ve notunuz silinir.</li>
+<li>Geri bildirimleri uygulamayı geliştirmek için (meşru menfaat).</li>
+<li>Engellemeler ve şikayetler: kullanıcıların güvenliği ve kötüye kullanımın incelenmesi (meşru menfaat).</li>
+</ul>
+
+<h3>4. Kimlerle paylaşılır</h3>
+<ul>
+<li><strong>Karşılıklı arkadaşlarınız:</strong> profil resminizi yalnızca karşılıklı arkadaşlarınız görür. Konumunuz, Free Now durumunuz, notunuz ve planlarınız yalnızca karşılıklı arkadaş olduğunuz ve görünürlük ayarınızın izin verdiği kişilere görünür. Profil adınız ve renginiz, arkadaş kodunuzu bilen herkese görünür; liste halinde gösterilmez.</li>
+<li><strong>Hizmet sağlayıcılar:</strong> Google (Firebase: veritabanı, kimlik doğrulama ve bildirimler); GitHub (sitenin barındırılması); OpenFreeMap (harita karoları: IP adresiniz ve baktığınız alan bu hizmete iletilir); Google Fonts ile unpkg.com ve gstatic.com (yazı tipleri ve kod dosyaları: IP adresiniz bu hizmetlere iletilir).</li>
+<li>Reklam, izleme ve veri satışı yoktur.</li>
+</ul>
+
+<h3>5. Saklama süreleri</h3>
+<ul>
+<li>Profil, arkadaşlıklar ve buluşma kayıtları: verilerinizi ya da hesabınızı silene kadar.</li>
+<li>Konum: gizlediğinizde hemen silinir.</li>
+<li>Free Now durumu: 60 dakika.</li>
+<li>Not: 24 saat. Bu süreden sonra arkadaşlarınıza gösterilmez ve uygulamayı açtığınızda silinir.</li>
+<li>Plan: sona erdikten sonra uygulamayı açtığınızda silinir. Paylaşılmış kopyalar planla birlikte sona erer. Gelemeyeceğinize dair bildirim, plan bittikten sonra siz ya da düzenleyen uygulamayı açtığında silinir.</li>
+<li>Mesaj: 24 saat. Süresi dolan mesajlar uygulama açıldığında silinir.</li>
+<li>Arkadaşlık daveti: kabul edildiğinde ya da iptal edildiğinde silinir.</li>
+<li>Bildirim belirteçleri: geçersiz olanlar otomatik olarak kaldırılır.</li>
+<li>Geri bildirim: kimliğe bağlı olmadığı için hesabınızla birlikte silinmez. Silinmesini isterseniz metni bize gönderin.</li>
+<li>Engelleme: siz engeli kaldırana ya da verilerinizi silene kadar.</li>
+<li>Şikayet: konu sonuçlanana kadar. Hesabınızla birlikte silinmez. Yalnızca uygulamayı yöneten kişi okuyabilir.</li>
+</ul>
+
+<h3>6. Verilerinizi silme</h3>
+<p><strong>Uygulamadan:</strong> profil ekranında "Verilerimi sil" düğmesine basın ve onaylamak için tekrar dokunun. Profiliniz, arkadaş kodunuz, arkadaş listeniz, konumunuz, Free Now durumunuz, notlarınız, planlarınız, davetleriniz, arkadaş gruplarınız, buluşma kayıtlarınız, paylaşılmış kopyalar, gönderdiğiniz ve size gelen mesajlar ile bildirim belirteçleriniz silinir. Arkadaşlarınızın planlarındaki katılımınız ve gelemeyeceğinize dair bildirimleriniz de kaldırılır. Anonim hesabınız, Firebase izin verirse silinir; izin vermezse hesap verisiz kalır.</p>
+<p>Arkadaşlarınızın listelerinde, onlar sizi çıkarana kadar, teknik kimliğiniz ve arkadaşlığın başlangıç zamanı kalabilir. Bu kimlikte adınız yoktur.</p>
+<p><strong>Uygulamaya erişemiyorsanız:</strong> <span class="ph">[e-posta adresi]</span> adresine yazın; profil adınızı ve biliyorsanız arkadaş kodunuzu belirtin. Talebinizi en geç bir ay içinde yanıtlarız. Geri bildirim metninin silinmesini istiyorsanız metni e-postaya ekleyin.</p>
+
+<h3>7. Haklarınız</h3>
+<p>Verilerinize erişme, bunları düzeltme ya da sildirme, işlenmesini kısıtlama, veri taşınabilirliği ve itiraz hakkına sahipsiniz. Rızanızı istediğiniz zaman geri alabilirsiniz. Şikâyetinizi bulunduğunuz ülkedeki veri koruma kurumuna iletebilirsiniz: Türkiye'de Kişisel Verileri Koruma Kurumu, Finlandiya'da Tietosuojavaltuutetun toimisto.</p>
+
+<h3>8. Çocuklar</h3>
+<p>Pulse 13 yaşın altındaki çocuklara yönelik değildir. Bu yaştaki bir çocuğun veri verdiğini fark edersek bu verileri sileriz.</p>
+
+<h3>9. Güvenlik ve veri konumu</h3>
+<p>Bağlantılar HTTPS ile şifrelidir. Veritabanı kuralları, her verinin kimler tarafından okunabileceğini belirler. Veritabanı bölgesi: <span class="ph">[Firebase bölgesi, ör. Avrupa veya ABD]</span>. Google, verileri Google'ın standart sözleşme hükümleri kapsamında başka ülkelerde de işleyebilir.</p>
+
+<h3>10. Değişiklikler</h3>
+<p>Bu sayfayı gerektiğinde güncelleriz. Son güncelleme: 26.12.2026.</p>
+</section>
+
+<section id="en" lang="en">
+<h2>Privacy policy</h2>
+<p>This page explains which data the Pulse app processes, why, who it is shared with, and how to delete it.</p>
+
+<h3>1. Data controller</h3>
+<p><span class="ph">[name or organisation]</span>. Contact: <span class="ph">[email address]</span>.</p>
+
+<h3>2. Data we process</h3>
+<ul>
+<li><strong>Profile:</strong> your nickname (up to 16 characters), colour and friend code, and a profile picture if you add one. Only a small copy of the picture is stored, without the location and time details in the file, and you can remove it at any time. We recommend using a nickname rather than your real name.</li>
+<li><strong>Location:</strong> when you press the location button, your GPS position is rounded to a grid point of about 110 metres. Raw GPS coordinates are not stored. Locations must be within about 20 km of central Oulu.</li>
+<li><strong>Free Now:</strong> your status that tells friends you are free. It lasts 60 minutes. Friends can join it ("Join"). When you turn it on, your friends may get a notification that shows your name.</li>
+<li><strong>Friends:</strong> your friend list, friend invitations and the names of your friend groups.</li>
+<li><strong>Note:</strong> your note (up to 80 characters) and an optional mood.</li>
+<li><strong>Plans:</strong> title (up to 40 characters), day, times, place, the point you mark on the map, visibility and who is going. The point is stored exactly, so do not mark your home unless you want to show it. If you say you can't make it to someone's plan, that answer and any message you add (up to 200 characters) are stored, and only the plan's host sees them.</li>
+<li><strong>Meeting records:</strong> when you record a meeting with a friend while you are within 150 metres of each other, the friend's ID, the time and the points. The last 200 records are kept.</li>
+<li><strong>Messages:</strong> short messages (up to 200 characters) you send to or receive from friends.</li>
+<li><strong>Notification tokens:</strong> if you allow notifications, a token for your device. Up to 5 devices are kept.</li>
+<li><strong>Feedback:</strong> the text you write (up to 500 characters), the time and the language. No name or identifier is stored with it.</li>
+<li><strong>Blocks:</strong> the identifier and name of the people you block, and the time. Only you can see them, and the blocked person is not told.</li>
+<li><strong>Reports about other users:</strong> your identifier and that of the person you report, the reason and text you give (up to 300 characters), the time and the language, and, as far as you can see them, the person's name, profile picture, note, latest messages to you and plans.</li>
+<li><strong>Anonymous sign-in:</strong> the app signs you in to Firebase anonymously. We do not ask for an email address or a password.</li>
+<li><strong>Your browser:</strong> language and notification settings are stored only on your device.</li>
+</ul>
+
+<h3>3. Legal basis</h3>
+<ul>
+<li>To provide the service (profile, friends, plans, notes and messages): performance of the contract with you.</li>
+<li>Location and notifications: your consent. You can withdraw consent at any time. When you hide your location, your location, Free Now status and note are deleted.</li>
+<li>Feedback: to improve the app (legitimate interest).</li>
+<li>Blocks and reports: to keep users safe and look into misuse (legitimate interest).</li>
+</ul>
+
+<h3>4. Who can see your data</h3>
+<ul>
+<li><strong>Mutual friends:</strong> only your mutual friends see your profile picture. Your location, Free Now status, note and plans are visible only to your mutual friends, and only as far as your visibility setting allows. Your profile name and colour are visible to anyone who knows your friend code. They cannot be browsed as a list.</li>
+<li><strong>Service providers:</strong> Google (Firebase: database, sign-in and notifications); GitHub (hosting the website); OpenFreeMap (map tiles: your IP address and the area you view are sent to it); Google Fonts and the unpkg.com and gstatic.com content delivery networks (fonts and code files: your IP address is sent to them).</li>
+<li>We do not use advertising or tracking, and we do not sell data.</li>
+</ul>
+
+<h3>5. How long we keep data</h3>
+<ul>
+<li>Profile, friendships and meeting records: until you delete your data.</li>
+<li>Location: deleted as soon as you hide it.</li>
+<li>Free Now status: 60 minutes.</li>
+<li>Note: 24 hours. After that it is no longer shown to friends, and it is deleted when you open the app.</li>
+<li>Plan: once it has ended, it is deleted when you open the app. Shared copies end with the plan. An answer that you can't make it is deleted once the plan has ended and you or the host opens the app.</li>
+<li>Message: 24 hours. Expired messages are deleted when the app is opened.</li>
+<li>Friend invitation: deleted when it is accepted or cancelled.</li>
+<li>Notification tokens: invalid tokens are removed automatically.</li>
+<li>Feedback: not linked to a person, so it is not deleted with an account. If you want a feedback text deleted, send us the text.</li>
+<li>Block: until you unblock the person or delete your data.</li>
+<li>Report about another user: until the matter is handled. It is not deleted with an account. Only the person who runs the app can read it.</li>
+</ul>
+
+<h3>6. Deleting your data</h3>
+<p><strong>In the app:</strong> open your profile, tap "Delete my data" and tap again to confirm. This deletes your profile, friend code, friend list, location, Free Now status, notes, plans, invitations, friend groups, meeting records, shared copies, the messages you sent and received, and your notification tokens. Your attendance in your friends' plans and your answers that you can't make it are removed too. Your anonymous account is deleted if Firebase allows it; otherwise the account remains without any data.</p>
+<p>Your friends' friend lists may keep your technical ID and the time the friendship began until they remove you from the list. The ID does not contain your name.</p>
+<p><strong>Without the app:</strong> if you cannot access the app, email <span class="ph">[email address]</span> with your profile name and your friend code if you know it. We will reply within one month. To have a feedback text deleted, include the text in your email.</p>
+
+<h3>7. Your rights</h3>
+<p>You have the right to access, correct or delete your data, to restrict or object to its processing, to data portability, and to withdraw your consent at any time. You can complain to your national data protection authority. In Finland, that is the Office of the Data Protection Ombudsman (Tietosuojavaltuutetun toimisto).</p>
+
+<h3>8. Children</h3>
+<p>Pulse is not directed at children under 13. If we learn that a child under 13 has given us data, we will delete it.</p>
+
+<h3>9. Security and where data is stored</h3>
+<p>Connections use HTTPS. Database rules determine who can read each kind of data. The database is located in: <span class="ph">[Firebase region, e.g. Europe or United States]</span>. Google may process data in other countries under its standard contractual clauses.</p>
+
+<h3>10. Changes</h3>
+<p>We will update this page when necessary. Last updated: 26 December 2026.</p>
+</section>
+
+</main>
+</body>
+</html>

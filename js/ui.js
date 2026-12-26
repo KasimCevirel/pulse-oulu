@@ -36,26 +36,38 @@ function renderChrome() {
   fr.className = "free" + (free ? " on" : "");
   fr.innerHTML = `<span><span class="dot"></span>${L.free}</span><small>${free ? L.freeOn(Math.max(1, Math.ceil((m.free - now()) / 60000))) + (joiners ? " · " + L.freeJoiners(joiners) : "") : L.freeSub}</small>`;
   $("placeBar").hidden = !state.placing;
-  $("placeText").textContent = L.placeText;
+  $("placeText").textContent = state.placing === "plan" ? L.planSpotText : L.placeText;
+  $("gpsBtn").hidden = state.placing === "plan";   // a plan's place is tapped, not taken from where the organiser is
   $("gpsBtn").textContent = L.gpsBtn;
   $("placeCancel").textContent = L.cancel;
+  renderPlanBar();
 }
-function renderAll() { noticeChanges(); renderChrome(); renderMap(); renderPanel(); refreshOpenSheet(); }
-/* Toasts for what changed since the last render: a mutual friend turns free, or someone joins our free time. The first
-   render only sets the baseline, so nothing is announced when the app starts. */
-let seenFree = null, seenJoiners = null;
+/* While the map shows a plan's place, a bar names the plan and leads back to it. */
+function renderPlanBar() {
+  const L = T[state.lang], pin = state.planPin;
+  let bar = $("planBar");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "planBar"; bar.className = "placebar planbar";
+    $("placeBar").after(bar);
+  }
+  bar.hidden = !pin || !!state.placing || state.view !== "map";
+  bar.innerHTML = bar.hidden ? "" : `<span><b>${esc(pin.title)}</b>${pin.place ? `<small>${esc(pin.place)}</small>` : ""}</span><button class="chip" type="button" data-act="openPlan" data-id="${esc(pin.id)}" data-owner="${esc(pin.owner)}">${esc(L.planOpen)}</button><button class="chip x" type="button" data-act="planPinClose" aria-label="${esc(L.planClose)}">×</button>`;
+}
+function renderAll() { if (state.planPin && !findPlan(state.planPin)) state.planPin = null; noticeChanges(); renderChrome(); renderMap(); renderPanel(); refreshOpenSheet(); }
+/* Toasts for what changed since the last render: someone joins our free time. The first render only sets the baseline, so
+   nothing is announced when the app starts. */
+let seenJoiners = null;
 function noticeChanges() {
   const L = T[state.lang], m = me();
-  if (!m) { seenFree = seenJoiners = null; return; }
-  const free = friendIds(m).filter(id => isMutual(id) && isFree(state.people[id]));
+  if (!m) { seenJoiners = null; return; }
   const joiners = joinersFree();
-  if (seenFree) for (const id of free) if (!seenFree.includes(id)) toast(L.freeFriend(nameOf(id)), true);
   if (seenJoiners) for (const id of joiners) if (!seenJoiners.includes(id)) toast(L.freeJoinedYou(nameOf(id)), true);
-  seenFree = free; seenJoiners = joiners;
+  seenJoiners = joiners;
   noticeNewItems();
 }
 
-/* Notices for events and plans that friends post. Anything made before this visit is not announced, and each one is
+/* Notices for events and plans that friends post, and for friends who turn on Free Now. Anything made before this visit is not announced, and each one is
    announced once: as a toast while the app is open, and as a browser notification when the page is in the background and
    the browser allows it. What was announced is remembered in this browser, so a reload does not repeat it. */
 const NOTIFY_SEEN_KEY = "pulse-notify-seen", NOTIFY_SINCE_KEY = "pulse-notify-since";
@@ -81,8 +93,19 @@ function announce(key, text) {
   notifySeen.add(key);
   toast(text, true);
   if (document.hidden && "Notification" in window && Notification.permission === "granted") {
-    try { new Notification("Pulse", {body: text, tag: key}); } catch (e) { /* some browsers only show notifications through a service worker */ }
+    try { new Notification("Pulse", {body: text, tag: key}); } catch (e) {
+      // Phone browsers only show notifications through a service worker; registerPush sets it up.
+      if ("serviceWorker" in navigator) navigator.serviceWorker.getRegistration()
+        .then(reg => reg && reg.showNotification("Pulse", {body: text, tag: key, icon: "img/icon.png"})).catch(() => {});
+    }
   }
+}
+/* A friend who turns Free Now off and on again within the hour is announced once. The notice function (cloud-functions)
+   follows the same rule. */
+function freeAnnounced(id, free) {
+  const head = "f:" + id + ":";
+  for (const key of notifySeen) if (key.startsWith(head) && free - Number(key.slice(head.length)) < FREE_TTL) return true;
+  return false;
 }
 function noticeNewItems() {
   const L = T[state.lang], m = me();
@@ -90,6 +113,11 @@ function noticeNewItems() {
   if (!pushStarted) { pushStarted = true; registerPush(); }
   if (notifyOwner !== state.myId) loadNotifyState();
   const mutual = new Set(friendIds(m).filter(id => isMutual(id)));
+  for (const id of mutual) {
+    const p = state.people[id];
+    if (!isFree(p) || !p.name || !(p.free - FREE_TTL > notifySince) || freeAnnounced(id, p.free)) continue;
+    announce("f:" + id + ":" + p.free, L.freeFriend(nameOf(id)));
+  }
   for (const id of mutual) {
     const n = (state.notes || {})[id];
     if (!hasFresh(n) || !(n.noteAt > notifySince)) continue;   // an expired note is not shown, so it is not announced
@@ -99,6 +127,7 @@ function noticeNewItems() {
     if (x.mine || x.shared || !mutual.has(x.owner) || !(x.p && x.p.at > notifySince)) continue;
     announce("p:" + x.owner + "_" + x.id, L.notifyNewPlan(nameOf(x.owner)));
   }
+  for (const x of planList()) if (x.mine) for (const c of cantFor(x.id)) if (c.at > notifySince) announce("d:" + c.plan + "_" + c.by, L.cantNotice(nameOf(c.by), x.p.title));
   saveNotifyState();
 }
 /* Asks the browser for permission to show notifications; the browser only asks after a tap like this one. The row is
@@ -163,7 +192,8 @@ async function saveToken(token) {
 /* Views: the map, a list of all friends, and plans. The list and the plans cover the map with a panel. */
 function setView(v) {
   if (!me()) return openOnboard();
-  state.placing = null;
+  if (state.placing === "plan" && v === "plans") return cancelPlacing();   // back to the form, with what was typed
+  state.placing = null; state.planPin = null;
   state.view = v;
   state.planArm = null;
   renderAll();
@@ -203,7 +233,7 @@ function byFriendOrder(a, b) {
 }
 function listHTML() {
   const L = T[state.lang], m = me();
-  const av = f => `<span class="av" style="background:${safeColor(f.color)}">${esc(initials(f.name))}</span>`;
+  const av = f => avatar("av", f);
   const incRow = id => {
     const f = state.people[id] || {};
     return `<div class="lrow">${av(f)}<span class="info"><b>${esc(f.name || L.unknown)}</b></span><button class="btn primary small" type="button" data-act="accept" data-id="${esc(id)}">${L.addBack}</button></div>`;
@@ -257,30 +287,144 @@ function fmtWhen(p) {
   else { const d = new Date(p.day + "T12:00").toLocaleDateString(LOCALES[state.lang], {weekday: "long", day: "numeric", month: "long"}); day = d.charAt(0).toUpperCase() + d.slice(1); }
   return `${day} ${p.from}${p.to ? "–" + p.to : ""}`;
 }
-function planCard(x) {
-  const L = T[state.lang], m = me();
-  const mark = m.rsvp && m.rsvp[x.id];
-  const going = !x.mine && !!mark && mark.owner === x.owner;
-  const names = x.going.map(id => id === state.myId ? L.you : nameOf(id));
-  const owner = x.mine ? L.you : nameOf(x.owner);
-  const armed = state.planArm === x.id;
-  const action = x.mine
-    ? `<button class="btn small${armed ? " danger" : ""}" type="button" data-act="delPlan" data-id="${esc(x.id)}">${armed ? L.planAsk : L.remove}</button>`
-    : `<button class="btn small${going ? " primary" : ""}" type="button" aria-pressed="${going}" data-act="going" data-id="${esc(x.id)}" data-owner="${esc(x.owner)}" data-end="${x.end}">${going ? L.planGoingOn : L.planGoing}</button>`;
-  // The place on its own line with a pin, the owner with the audience as a tag, and the people going as small initial circles.
-  const where = x.p.place ? `<p class="where"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>${esc(x.p.place)}</p>` : "";
-  const audience = x.mine ? `<span class="tag">${esc(L.audShow(audLabel(x.p.aud)))}</span>` : "";
-  const shown = x.going.slice(0, 4).map(id => { const p = id === state.myId ? m : (state.people[id] || {}); return `<span class="av-mini" style="background:${safeColor(p.color)}" title="${esc(id === state.myId ? L.you : nameOf(id))}">${esc(initials(p.name || ""))}</span>`; }).join("");
-  const more = x.going.length > 4 ? `<span class="av-mini more">+${x.going.length - 4}</span>` : "";
-  // A copy someone passed on says who passed it; the owner's own plans show the share button when the owner allowed it.
-  const byText = L.planOwner(owner) + (x.shared ? " · " + L.planSharedBy(nameOf(x.sharedBy)) : "");
-  const shareBtn = !x.mine && !x.shared && x.p.reshare === true
+const PIN_ICON = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>`;
+/* The buttons of a plan, on its card and in its details: removing for the owner, sharing where the owner allows it. */
+function planButtons(x) {
+  const L = T[state.lang], armed = state.planArm === x.id;
+  if (x.mine) return `<button class="btn small${armed ? " danger" : ""}" type="button" data-act="delPlan" data-id="${esc(x.id)}">${armed ? L.planAsk : L.remove}</button>`;
+  return !x.shared && x.p.reshare === true
     ? `<button class="btn small" type="button" data-act="sharePlan" data-id="${esc(x.id)}" data-owner="${esc(x.owner)}">${esc(L.planShare)}</button>`
     : "";
-  return `<article class="plan"><div class="when">${esc(fmtWhen(x.p))}</div><h3>${esc(x.p.title)}</h3>`
+}
+/* The answer to someone else's plan: coming, or can't make it. */
+function rsvpButtons(x) {
+  if (x.mine) return "";
+  const L = T[state.lang], mark = (me().rsvp || {})[x.id], going = !!mark && mark.owner === x.owner, cant = !going && !!myCant(x.id, x.owner);
+  const ref = `data-id="${esc(x.id)}" data-owner="${esc(x.owner)}"`;
+  return `<div class="rsvp"><button class="btn small${going ? " primary" : ""}" type="button" aria-pressed="${going}" data-act="going" ${ref} data-end="${x.end}">${esc(going ? L.planGoingOn : L.planGoing)}</button><button class="btn small${cant ? " no" : ""}" type="button" aria-pressed="${cant}" data-act="decline" ${ref}>${esc(cant ? L.cantOn : L.cantBtn)}</button></div>`;
+}
+/* The form for "can't make it": the reason is optional, and only the plan's host sees it. */
+function openDecline(id, owner) {
+  const L = T[state.lang], x = findPlan({id, owner}), cur = myCant(id, owner);
+  if (!x || x.mine) return;
+  state.decline = {id, owner, back: state.sheet === "planview"};
+  openSheet("decline", `<h2>${esc(L.cantBtn)}</h2><div class="sub">${esc(x.p.title)} · ${esc(fmtWhen(x.p))}</div>
+    <label class="lbl" for="cantText">${esc(L.cantLbl)}</label>
+    <textarea id="cantText" rows="3" maxlength="${CANT_MAX}" placeholder="${esc(L.cantPh)}">${esc(cur ? cur.text : "")}</textarea>
+    <div class="hint">${esc(L.cantHint(nameOf(owner)))}</div>
+    <button class="btn primary wide" type="button" data-act="sendDecline">${esc(cur ? L.cantUpdate : L.cantSend)}</button>
+    ${cur ? `<button class="btn wide" type="button" data-act="undoDecline">${esc(L.cantUndo)}</button>` : ""}`);
+  $("sheet").scrollTop = 0;
+}
+/* After an answer: back to the plan's details when the form was opened from there. */
+function leaveDecline(d) { closeSheet(); if (d.back) openPlan(d.id, d.owner); }
+function planCard(x) {
+  const L = T[state.lang], m = me();
+  const names = x.going.map(id => id === state.myId ? L.you : nameOf(id));
+  const owner = x.mine ? L.you : nameOf(x.owner), cant = x.mine ? cantFor(x.id) : [];
+  const ref = `data-id="${esc(x.id)}" data-owner="${esc(x.owner)}"`;
+  // A tap on the card opens the details; a tap on a place marked on the map shows it there. The place on its own line with a pin, the owner with the audience as a tag, and the people going as small initial circles.
+  const where = planSpot(x.p) ? `<button class="where link" type="button" data-act="planMap" ${ref}>${PIN_ICON}<span>${esc(x.p.place || L.planMarked)}</span></button>`
+    : x.p.place ? `<p class="where">${PIN_ICON}${esc(x.p.place)}</p>` : "";
+  const audience = x.mine ? `<span class="tag">${esc(L.audShow(audLabel(x.p.aud)))}</span>` : "";
+  const shown = x.going.slice(0, 4).map(id => { const p = id === state.myId ? m : isBlocked(id) ? {} : (state.people[id] || {}); return avatar("av-mini", p, ` title="${esc(id === state.myId ? L.you : nameOf(id))}"`); }).join("");
+  const more = x.going.length > 4 ? `<span class="av-mini more">+${x.going.length - 4}</span>` : "";
+  // A copy someone passed on says who passed it.
+  const byText = L.planOwner(owner) + (x.shared ? " · " + L.planSharedBy(nameOf(x.sharedBy)) : "");
+  return `<article class="plan" data-act="openPlan" ${ref}><div class="when">${esc(fmtWhen(x.p))}</div><h3><button type="button" data-act="openPlan" ${ref}>${esc(x.p.title)}</button></h3>`
     + where
     + `<p class="by">${esc(byText)}${audience}</p>`
-    + `<div class="foot"><div class="goers">${shown}${more}</div>${shareBtn}${action}</div><p class="gotext">${esc(names.length ? L.planGoers(names.join(", ")) : L.planNoGoers)}</p></article>`;
+    + (shown || planButtons(x) ? `<div class="foot"><div class="goers">${shown}${more}</div>${planButtons(x)}</div>` : "")
+    + `<p class="gotext">${esc(names.length ? L.planGoers(names.join(", ")) : L.planNoGoers)}</p>`
+    + (cant.length ? `<p class="gotext">${esc(L.cantNames(cant.map(c => nameOf(c.by)).join(", ")))}</p>` : "")
+    + `${rsvpButtons(x)}</article>`;
+}
+
+/* A plan's details: when, where with a small map, who hosts it and everyone who is going. */
+function startsText(p, end) {
+  const L = T[state.lang], left = new Date(p.day + "T" + p.from).getTime() - now();
+  if (isNaN(left) || end <= now()) return "";
+  if (left <= 0) return L.planNow;
+  const min = Math.ceil(left / 60e3);
+  return min < 60 ? L.planStarts(min, "m") : min < 48 * 60 ? L.planStarts(Math.round(min / 60), "h") : L.planStarts(Math.round(min / 1440), "d");
+}
+let planShown = "";   // what the open details show, so a refresh that changes nothing leaves them alone
+function openPlan(id, owner) {
+  const L = T[state.lang], m = me(), x = findPlan({id, owner});
+  if (!x) return state.sheet === "planview" ? closeSheet() : undefined;
+  const ref = `data-id="${esc(id)}" data-owner="${esc(owner)}"`, spot = planSpot(x.p);
+  const near = x.p.day === dayAt(0) ? L.planToday : x.p.day === dayAt(1) ? L.planTomorrow : "";
+  const date = new Date(x.p.day + "T12:00").toLocaleDateString(LOCALES[state.lang], {weekday: "long", day: "numeric", month: "long"});
+  const day = near ? `${near}, ${date}` : date.charAt(0).toUpperCase() + date.slice(1);
+  const away = spot && m.sharing && m.spot ? distM(m.spot, spot) : null;
+  const person = (uid, note) => {
+    const p = uid === state.myId ? m : isBlocked(uid) ? {} : (state.people[uid] || state.others[uid] || {}), nm = uid === state.myId ? L.you : nameOf(uid);
+    return `<div class="who">${avatar("av-mini", p)}<span><b>${esc(nm)}</b>${note ? `<small>${esc(note)}</small>` : ""}</span>${uid === state.myId ? "" : moreBtn(uid)}</div>`;
+  };
+  const cant = x.mine ? cantFor(id) : [];
+  const map = spot ? `<div class="minimap"><div id="miniSlot"></div><span class="drop">${DROP}</span><small class="mattr">${esc(L.attr)}</small><button type="button" data-act="planMap" ${ref} aria-label="${esc(L.planOnMap)}"></button></div>
+      <button class="btn outline wide" type="button" data-act="planMap" ${ref}>${esc(L.planOnMap)}</button>` : "";
+  const html = `<h2 class="ptitle">${esc(x.p.title)}</h2><div class="sub">${esc(startsText(x.p, x.end))}</div>
+    ${rsvpButtons(x)}${!x.mine && planButtons(x) ? `<div class="planacts">${planButtons(x)}</div>` : ""}
+    <label class="lbl">${esc(L.planWhenLbl)}</label><p class="pline"><b>${esc(day)}</b><small>${esc(x.p.from + (x.p.to ? "–" + x.p.to : ""))}${x.p.to ? "" : " · " + esc(L.planNoEnd)}</small></p>
+    <label class="lbl">${esc(L.planWhereLbl)}</label><p class="pline"><b>${esc(x.p.place || (spot ? L.planMarked : L.planNoPlace))}</b>${away === null ? "" : `<small>${esc(L.planAway(`${fmtDist(away)} · ${walkMin(away)} min ${L.walk}`))}</small>`}${x.p.place && !spot ? `<small>${esc(L.planNoSpot)}</small>` : ""}</p>${map}
+    <label class="lbl">${esc(L.planHostLbl)}</label>${person(owner, x.shared ? L.planSharedBy(nameOf(x.sharedBy)) : "")}
+    <label class="lbl">${esc(L.planGoersLbl(x.going.length))}</label>${x.going.length ? x.going.map(uid => person(uid)).join("") : `<p class="hint">${esc(L.planNoGoers)}</p>`}
+    ${cant.length ? `<label class="lbl">${esc(L.cantList(cant.length))}</label>${cant.map(c => person(c.by, c.text)).join("")}` : ""}
+    ${x.mine ? `<label class="lbl">${esc(L.planVisLbl)}</label><p class="pline"><b>${esc(audLabel(x.p.aud))}</b>${x.p.reshare ? `<small>${esc(L.planReshareOn)}</small>` : ""}</p><div class="planacts">${planButtons(x)}</div>` : ""}`;
+  if (state.sheet === "planview" && planShown === html) return;
+  const fresh = state.sheet !== "planview";
+  planShown = html;
+  state.planSel = {id, owner};
+  openSheet("planview", html);
+  if (fresh) $("sheet").scrollTop = 0;
+  if (spot) placeMini($("miniSlot"), spot);
+}
+/* Shows a plan's place on the big map. The bar at the top (renderPlanBar) and the pin lead back to the plan. */
+function showPlanOnMap(id, owner) {
+  const x = findPlan({id, owner}), spot = x && planSpot(x.p);
+  if (!spot) return;
+  state.placing = null; state.planArm = null;
+  state.planPin = {id, owner, spot, title: x.p.title, place: x.p.place || ""};
+  state.view = "map";
+  centreOn(spot);
+  closeSheet();
+  renderAll();
+}
+
+/* A business: what it is, whether it is open now (Oulu time), its address, hours and contacts. */
+function bizStatus(b) {
+  const L = T[state.lang], f = {};
+  for (const p of new Intl.DateTimeFormat("en-GB", {timeZone: "Europe/Helsinki", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23"}).formatToParts(new Date())) f[p.type] = p.value;
+  const today = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(f.weekday), t = f.hour + ":" + f.minute;
+  const h = b.hours[today];
+  if (h && t >= h[0] && t < h[1]) return {open: true, text: L.bizOpen(h[1])};
+  for (let i = 0; i <= 7; i++) {
+    const d = b.hours[(today + i) % 7];
+    if (d && (i > 0 || t < d[0])) return {open: false, text: L.bizOpens(i ? weekdayName((today + i) % 7, "long") + (state.lang === "fi" ? "na" : "") : L.bizToday, d[0])};
+  }
+  return {open: false, text: L.bizClosed};
+}
+const weekdayName = (i, len) => new Date(2024, 0, 1 + i, 12).toLocaleDateString(LOCALES[state.lang], {weekday: len});   // 1 January 2024 was a Monday
+/* The week, with days in a row that share the same hours on one line. */
+function bizWeek(b) {
+  const L = T[state.lang], rows = [];
+  b.hours.forEach((h, i) => {
+    const v = h ? h[0] + "–" + h[1] : L.bizClosed, last = rows[rows.length - 1];
+    if (last && last.v === v) last.to = i; else rows.push({from: i, to: i, v});
+  });
+  return rows.map(r => `<div class="hrow"><span>${esc(weekdayName(r.from, "short") + (r.to > r.from ? "–" + weekdayName(r.to, "short") : ""))}</span><b>${esc(r.v)}</b></div>`).join("");
+}
+function openBiz(id) {
+  const L = T[state.lang], m = me(), b = PLACES.find(p => p.id === id);
+  if (!b || !m) return;
+  const st = bizStatus(b), away = m.sharing && m.spot ? distM(m.spot, b.spot) : null;
+  openSheet("biz", `<div class="bizhead"><img src="${esc(b.logo)}" alt=""><div><h2>${esc(b.name)}</h2><div class="sub">${esc(b.kind[state.lang])}</div></div></div>
+    <p class="bizstate${st.open ? " open" : ""}">${esc(st.text)}</p>
+    <label class="lbl">${esc(L.bizAddr)}</label><p class="pline"><b>${esc(b.address)}</b>${away === null ? "" : `<small>${esc(L.planAway(`${fmtDist(away)} · ${walkMin(away)} min ${L.walk}`))}</small>`}</p>
+    <label class="lbl">${esc(L.bizHours)}</label>${bizWeek(b)}<div class="hint">${esc(L.bizNote)}</div>
+    <div class="planacts"><a class="btn" href="tel:${esc(b.phone.replace(/ /g, ""))}">${esc(L.bizCall)}</a><a class="btn primary" href="${esc(b.web)}" target="_blank" rel="noopener">${esc(L.bizWeb)}</a></div>`);
+  $("sheet").scrollTop = 0;
 }
 
 /* Who may see a note or a plan: everyone, only me, the friends picked, or one of our groups. The draft is state.audDraft;
@@ -367,28 +511,38 @@ function openSharePlan(id, owner) {
 
 /* Plan form. Days are calendar days on this device; a plan must end after it starts, on the same day. */
 function dayAt(n) { const d = new Date(); d.setDate(d.getDate() + n); return dayKey(d.getTime()); }
-function openPlanForm() {
+/* back: the values typed so far, when the form opens again after its place was picked on the map. */
+function openPlanForm(back) {
   const L = T[state.lang], today = dayAt(0);
-  state.audDraft = audDraftFrom(null);   // a new plan starts as "everyone"
-  state.planReshare = false;             // friends may not pass it on unless the owner says so
-  const from = String(Math.min(23, new Date().getHours() + 1)).padStart(2, "0") + ":00";
+  const d = back || {title: "", day: today, from: String(Math.min(23, new Date().getHours() + 1)).padStart(2, "0") + ":00", to: "", place: "", spot: null, aud: null, reshare: false};
+  state.planDraft = d;
+  state.audDraft = d.aud || audDraftFrom(null);   // a new plan starts as "everyone"
+  state.planReshare = d.reshare;                  // friends may not pass it on unless the owner says so
   openSheet("plan", `<h2>${L.planNew}</h2>
     <label class="lbl" for="plTitle">${L.planTitleLbl}</label>
-    <input type="text" id="plTitle" maxlength="40" autocomplete="off" placeholder="${esc(L.planTitlePh)}">
+    <input type="text" id="plTitle" maxlength="40" autocomplete="off" placeholder="${esc(L.planTitlePh)}" value="${esc(d.title)}">
     <label class="lbl" for="plDay">${L.planDay}</label>
     <div class="moods"><button type="button" data-td="0">${L.planToday}</button><button type="button" data-td="1">${L.planTomorrow}</button></div>
-    <input type="date" id="plDay" value="${today}" min="${today}">
+    <input type="date" id="plDay" value="${esc(d.day)}" min="${today}">
     <label class="lbl" for="plFrom">${L.planFrom}</label>
     <div class="moods">${L.planPresets.map(([l, t]) => `<button type="button" data-tm="${t}">${esc(l)} ${t}</button>`).join("")}</div>
-    <input type="time" id="plFrom" value="${from}">
+    <input type="time" id="plFrom" value="${esc(d.from)}">
     <label class="lbl" for="plTo">${L.planTo}</label>
-    <input type="time" id="plTo">
+    <input type="time" id="plTo" value="${esc(d.to)}">
     <label class="lbl" for="plPlace">${L.planPlaceLbl}</label>
-    <input type="text" id="plPlace" maxlength="40" autocomplete="off" placeholder="${esc(L.planPlacePh)}">
+    <input type="text" id="plPlace" maxlength="40" autocomplete="off" placeholder="${esc(L.planPlacePh)}" value="${esc(d.place)}">
+    <div id="plSpot">${d.spot
+      ? `<b class="spotstate set">✓ ${esc(L.planSpotSet)}</b><div class="spotbtns"><button class="btn" type="button" data-act="planSpot">${esc(L.planSpotChange)}</button><button class="btn" type="button" data-act="planSpotClear">${esc(L.planSpotClear)}</button></div>`
+      : `<button class="btn outline wide" type="button" data-act="planSpot">${esc(L.planSpotBtn)}</button><div class="hint">${esc(L.planSpotHint)}</div>`}</div>
     <label class="lbl">${L.audLbl}</label><div id="audBox">${audienceHTML()}</div>
-    <div class="row plan-reshare"><div><b>${esc(L.planReshare)}</b><p>${esc(L.planReshareHint)}</p></div><button class="sw" type="button" role="switch" aria-checked="false" aria-label="${esc(L.planReshare)}" data-act="toggleReshare"></button></div>
+    <div class="row plan-reshare"><div><b>${esc(L.planReshare)}</b><p>${esc(L.planReshareHint)}</p></div><button class="sw" type="button" role="switch" aria-checked="${d.reshare}" aria-label="${esc(L.planReshare)}" data-act="toggleReshare"></button></div>
     <div class="planfoot"><div class="hint">${L.planHint}</div><button class="btn primary wide" type="button" data-act="savePlan">${L.planSave}</button></div>`);
   syncPlanChips();
+  if (back) $("plSpot").scrollIntoView({block: "center"});
+}
+function capturePlanDraft() {
+  Object.assign(state.planDraft, {title: $("plTitle").value, day: $("plDay").value, from: $("plFrom").value, to: $("plTo").value,
+    place: $("plPlace").value, aud: state.audDraft, reshare: state.planReshare});
 }
 /* The day and start chips show which values the form holds. */
 function syncPlanChips() {
@@ -409,6 +563,7 @@ function savePlan() {
   const aud = audCheck();
   if (!aud) return;
   const p = {title, day, from, to, place};
+  if (state.planDraft.spot) p.spot = state.planDraft.spot;   // left out when the place is not marked on the map
   if (planEnd(p) <= now()) return toast(L.planPast);
   if (!addPlan(p, aud, state.planReshare)) return toast(L.planLimit(PLAN_LIMIT));
   closeSheet();
@@ -419,6 +574,7 @@ function savePlan() {
    alone while someone types in it, and a friend who is no longer there closes the sheet. */
 function refreshOpenSheet() {
   if (state.sheet === "inbox") return openInbox();
+  if (state.sheet === "planview" && state.planSel) return openPlan(state.planSel.id, state.planSel.owner);
   if (state.sheet === "friends") {
     const code = $("codeIn");
     if (code && !code.value && document.activeElement !== code) openFriends();
@@ -445,6 +601,7 @@ function openSheet(kind, html) {
   $("scrim").classList.add("open");
 }
 function closeSheet() {
+  if (state.sheet === "planview" && state.planArm) { state.planArm = null; renderPanel(); }   // an unconfirmed removal is dropped
   state.sheet = null; state.sel = null; state.wipeArmed = false; disarm();
   $("sheet").classList.remove("open");
   $("scrim").classList.remove("open");
@@ -458,9 +615,63 @@ function captureDraft() {
   state.draft.color = pickedColor();
 }
 
+/* Reporting and blocking. The "more" button stands next to anyone who can reach us: in requests, messages and plans. */
+const moreBtn = id => `<button class="more-btn" type="button" data-act="safety" data-id="${esc(id)}" aria-label="${esc(T[state.lang].safetyMore)}">⋯</button>`;
+function openSafety(id) {
+  const L = T[state.lang], blocked = isBlocked(id), p = blocked ? {} : (state.people[id] || state.others[id] || {});
+  openSheet("safety", `<div class="head">${avatar("av", p)}<div><h2>${esc(nameOf(id))}</h2></div></div>
+    <button class="btn wide" type="button" data-act="report" data-id="${esc(id)}">${esc(L.report)}</button>
+    ${blocked ? `<button class="btn wide" type="button" data-act="unblock" data-id="${esc(id)}">${esc(L.unblock)}</button>` : `<button class="btn wide danger" type="button" data-act="block" data-ask="${esc(L.blockAsk)}" data-id="${esc(id)}">${esc(L.block)}</button><div class="hint">${esc(L.blockHint)}</div>`}`);
+}
+function openReport(id) {
+  const L = T[state.lang], blocked = isBlocked(id);
+  state.report = {id, name: (blocked ? String(state.blocks[id].name || "") : knownName(id)).slice(0, 16), reason: null, block: !blocked};
+  openSheet("report", `<h2 class="ptitle">${esc(L.reportTitle(state.report.name))}</h2>
+    <label class="lbl">${esc(L.reportWhy)}</label>
+    <div class="gchips" id="repReasons">${REPORT_REASONS.map(k => `<button type="button" data-act="repReason" data-reason="${k}" aria-pressed="false">${esc(L.repReasons[k])}</button>`).join("")}</div>
+    <label class="lbl" for="repText">${esc(L.reportText)}</label>
+    <textarea id="repText" rows="3" maxlength="${REPORT_MAX}" placeholder="${esc(L.reportPh)}"></textarea>
+    ${blocked ? "" : `<div class="row"><div><b>${esc(L.reportBlock)}</b></div><button class="sw" type="button" role="switch" aria-checked="true" aria-label="${esc(L.reportBlock)}" data-act="repBlock"></button></div>`}
+    <div class="hint">${esc(L.reportHint)}</div><div class="hint"><b>${esc(L.reportDanger)}</b></div>
+    <button class="btn primary wide" type="button" data-act="sendReport">${esc(L.reportSend)}</button>`);
+  $("sheet").scrollTop = 0;
+}
+function blockListHTML() {
+  const L = T[state.lang], ids = Object.keys(state.blocks);
+  return `<div id="blockList">${ids.length ? `<label class="lbl">${esc(L.blockedLbl)}</label>` + ids.map(id => `<div class="row"><div><b>${esc(state.blocks[id].name || L.unknown)}</b></div><button class="btn small" type="button" data-act="unblock" data-id="${esc(id)}">${esc(L.unblock)}</button></div>`).join("") : ""}</div>`;
+}
+
+/* The profile picture with its buttons, in the profile and on the page where a new person creates one. */
+const photoOwner = () => state.sheet === "onboard" || !me() ? state.draft : me();
+function photoRow(p) {
+  const L = T[state.lang], has = !!safePhoto(p.photo);
+  return `<div class="photorow" id="photoRow">${avatar("av", p)}<div><div class="photobtns"><button class="btn small" type="button" data-act="photoPick">${esc(has ? L.photoChange : L.photoPick)}</button>${has ? `<button class="btn small" type="button" data-act="photoDrop">${esc(L.photoDrop)}</button>` : ""}</div><div class="hint">${esc(L.photoHint)}</div></div></div>`;
+}
+/* Only this row is redrawn, so a name being typed stays. */
+function redrawPhoto() { if ($("photoRow")) $("photoRow").outerHTML = photoRow(photoOwner()); }
+function setPhoto(photo) {
+  if (me()) savePhoto(photo); else state.draft.photo = photo;   // before the profile exists it waits in the draft
+  redrawPhoto();
+}
+const photoInput = document.createElement("input");
+photoInput.type = "file"; photoInput.accept = "image/*"; photoInput.hidden = true; photoInput.id = "photoIn";
+document.body.appendChild(photoInput);
+photoInput.addEventListener("change", async () => {
+  const file = photoInput.files[0];
+  photoInput.value = "";   // so the same file can be chosen again
+  if (!file) return;
+  let photo;
+  try { photo = await readPhoto(file); } catch (e) { return toast(T[state.lang].photoBad); }
+  setPhoto(photo);
+});
+
+/* The language choice, shown in the profile and first thing on the page where a new person creates one. */
+const langPicks = style => `<div class="seg" role="group" aria-label="${esc(T[state.lang].langLbl)}"${style ? ` style="${style}"` : ""}>${LANGS.map(l => `<button type="button" lang="${l}" aria-pressed="${state.lang === l}" data-act="setLang" data-lang="${l}">${LANG_NAMES[l]}</button>`).join("")}</div>`;
+
 function openOnboard() {
   const L = T[state.lang], d = state.draft;
-  openSheet("onboard", `<h2>${L.obTitle}</h2><div class="sub">${L.obSub}</div>
+  openSheet("onboard", `${langPicks("margin-bottom:14px")}<h2>${L.obTitle}</h2><div class="sub">${L.obSub}</div>
+    <label class="lbl">${L.photoLbl}</label>${photoRow(d)}
     <label class="lbl" for="obName">${L.nameLbl}</label>
     <input type="text" id="obName" maxlength="16" autocomplete="off" placeholder="${esc(L.namePh)}" value="${esc(d.name)}">
     <label class="lbl">${L.spotLbl}</label>
@@ -507,8 +718,8 @@ function openFriend(id) {
   const groupSec = linkedTo(m, id)
     ? section(L.groupLbl, `<div class="gchips">${groupNames().map(g => `<button type="button" data-act="toggleGroup" data-id="${esc(id)}" data-name="${esc(g)}" aria-pressed="${gList.includes(g)}">${esc(g)}</button>`).join("")}<button type="button" data-act="clearGroups" data-id="${esc(id)}" aria-pressed="${!gList.length}">${L.noGroup}</button></div><div class="hint">${esc(L.groupHint)}</div><form class="send" id="groupForm" data-id="${esc(id)}"><input type="text" id="groupIn" maxlength="16" autocomplete="off" placeholder="${esc(L.groupPh)}"><button class="btn small" type="submit">${L.groupAdd}</button></form>`)
     : "";
-  const removeRow = `<div class="kickrow"><button class="kick" type="button" data-act="remove" data-ask="${esc(L.removeAsk)}" data-id="${esc(id)}">${L.remove}</button></div>`;
-  openSheet("friend",`<div class="head${isFree(f) ? " free" : ""}"><div class="av" style="background:${safeColor(f.color)}">${esc(initials(f.name))}</div><div><h2>${esc(f.name || L.unknown)}</h2><div class="sub">${esc(sub)}</div></div></div>${msgCard}${note}${meetSec}${actionsSec}${groupSec}${removeRow}`);
+  const removeRow = `<div class="kickrow"><button class="kick" type="button" data-act="remove" data-ask="${esc(L.removeAsk)}" data-id="${esc(id)}">${L.remove}</button><button class="kick" type="button" data-act="block" data-ask="${esc(L.blockAsk)}" data-id="${esc(id)}">${esc(L.block)}</button><button class="kick" type="button" data-act="report" data-id="${esc(id)}">${esc(L.report)}</button></div>`;
+  openSheet("friend",`<div class="head${isFree(f) ? " free" : ""}">${avatar("av", f)}<div><h2>${esc(f.name || L.unknown)}</h2><div class="sub">${esc(sub)}</div></div></div>${msgCard}${note}${meetSec}${actionsSec}${groupSec}${removeRow}`);
 }
 
 /* The message sheet, open only after "Tulen" on this friend. sendMessage in data.js writes the message. */
@@ -531,7 +742,7 @@ function openInbox() {
     const ago = L.ago(Math.max(1, Math.round((now() - x.at) / 60000)));
     const reply = isMutual(x.from) ? `<button class="btn small" type="button" data-act="replyOpen" data-id="${esc(x.id)}">${L.replyBtn}</button>` : "";
     const read = x.read ? `<span class="tag">${L.msgWasRead}</span>` : `<button class="btn small" type="button" data-act="readOne" data-id="${esc(x.id)}">${L.msgRead}</button>`;
-    return `<div class="row"><div><b>${esc(nameOf(x.from))}${x.re ? ` · ${esc(L.replyTag)}` : ""}</b><p>${esc(x.text)}</p><p>${esc(ago)}${x.read ? "" : ` · ${esc(L.msgNew)}`}</p></div><div style="display:flex;gap:6px;flex:none;align-items:center">${reply}${read}</div></div>`;
+    return `<div class="row"><div><b>${esc(nameOf(x.from))}${x.re ? ` · ${esc(L.replyTag)}` : ""}</b><p>${esc(x.text)}</p><p>${esc(ago)}${x.read ? "" : ` · ${esc(L.msgNew)}`}</p></div><div style="display:flex;gap:6px;flex:none;align-items:center">${reply}${read}${moreBtn(x.from)}</div></div>`;
   };
   // Messages we sent: under each, whether the friend has read it yet. The section is left out when we have sent nothing.
   const sent = liveSent().slice().reverse();
@@ -600,7 +811,7 @@ function openFriends() {
     <div class="sharerow"><button class="btn small" type="button" data-act="shareInvite">${L.shareLink}</button></div>
     <label class="lbl" for="codeIn">${L.addLbl}</label>
     <form class="send" id="addForm"><input type="text" id="codeIn" maxlength="6" autocomplete="off" autocapitalize="characters" placeholder="ABC123"><button class="btn primary" type="submit">${L.addBtn}</button></form>
-    ${inc.length ? `<label class="lbl">${L.incoming}</label>${inc.map(id => row(id, L.incoming, `<button class="btn primary small" type="button" data-act="accept" data-id="${esc(id)}">${L.addBack}</button>`)).join("")}` : ""}
+    ${inc.length ? `<label class="lbl">${L.incoming}</label>${inc.map(id => row(id, L.incoming, `<button class="btn primary small" type="button" data-act="accept" data-id="${esc(id)}">${L.addBack}</button>${moreBtn(id)}`)).join("")}` : ""}
     <label class="lbl">${L.friendList}</label>
     ${ids.length ? ids.map(id => row(id, isMutual(id) ? L.mutual : L.pending, `<button class="btn small danger" type="button" data-act="remove" data-ask="${esc(L.removeAsk)}" data-id="${esc(id)}">${L.remove}</button>`)).join("") : `<p class="hint">${L.noFriends}</p>`}`);
 }
@@ -627,6 +838,7 @@ function openMe() {
   if (!m) return openOnboard();
   const on = !!m.sharing;
   openSheet("me", `<h2>${L.profile}</h2>
+    <label class="lbl">${L.photoLbl}</label>${photoRow(m)}
     <label class="lbl" for="meName">${L.nameLbl}</label>
     <input type="text" id="meName" maxlength="16" autocomplete="off" value="${esc(m.name || "")}">
     <label class="lbl">${L.colorLbl}</label>${colorPicks(safeColor(m.color))}
@@ -634,10 +846,11 @@ function openMe() {
     <div class="row"><div><b>${on ? L.shareOn : L.shareOff}</b><p>${on ? L.shareSubOn : L.shareSubOff}</p></div><button class="sw" type="button" role="switch" aria-checked="${on}" aria-label="${esc(L.shareOn)}" data-act="toggleShare"></button></div>
     <button class="btn wide" type="button" data-act="changeSpot">${L.changeSpot}</button>
     <label class="lbl">${L.yourCode}</label><div class="codebox">${esc(m.code || "")}</div>
-    <label class="lbl">${L.langLbl}</label><div class="seg">${LANGS.map(l => `<button type="button" aria-pressed="${state.lang === l}" data-act="setLang" data-lang="${l}">${LANG_NAMES[l]}</button>`).join("")}</div>
+    <label class="lbl">${L.langLbl}</label>${langPicks()}
     <label class="lbl">${L.themeLbl}</label><div class="seg">${[["system", L.themeSystem], ["light", L.themeLight], ["dark", L.themeDark]].map(([k, l]) => `<button type="button" aria-pressed="${themePref() === k}" data-act="setTheme" data-theme="${k}">${l}</button>`).join("")}</div>
     ${notifyRowHTML()}
     <label class="lbl">${L.groupsTitle}</label>${groupRows(m)}
+    ${blockListHTML()}
     <div class="demo-tag">${L.privacy}</div>
     <button class="btn wide" type="button" data-act="feedbackOpen">${L.feedbackBtn}</button>
     <button class="btn wide danger" type="button" data-act="wipe">${state.wipeArmed ? L.wipeAsk : L.wipe}</button>`);
@@ -658,6 +871,7 @@ function setLang(l) {
   state.lang = l;
   try { localStorage.setItem(LANG_KEY, l); } catch (e) { /* storage may be blocked */ }
   const sheet = state.sheet, typedName = $("meName") ? $("meName").value : null;
+  if (sheet === "onboard") { captureDraft(); renderAll(); return openOnboard(); }   // the name, colour and place chosen so far stay
   if (sheet && sheet !== "me") closeSheet();
   renderAll();
   if (sheet === "me") { openMe(); if (typedName !== null) $("meName").value = typedName; }
@@ -745,6 +959,8 @@ document.addEventListener("click", e => {
     return;
   }
   if (el.dataset.color) { document.querySelectorAll("#sheet .pick").forEach(b => b.setAttribute("aria-pressed", String(b === el))); return; }
+  if (el.classList.contains("bizpin")) return openBiz(el.dataset.id);
+  if (el.classList.contains("planpin")) return state.planPin && openPlan(state.planPin.id, state.planPin.owner);
   if (el.classList.contains("pin")) return el.dataset.id === "me" ? openMe() : openFriend(el.dataset.id);
   const id = el.dataset.id;
   switch (el.dataset.act) {
@@ -754,10 +970,12 @@ document.addEventListener("click", e => {
       captureDraft();
       const name = state.draft.name.trim();
       if (!name) return toast(T[state.lang].nameNeeded);
-      createProfile(name, state.draft.color, state.draft.spot);
+      createProfile(name, state.draft.color, state.draft.spot, state.draft.photo);
       state.draft = {name: "", color: PALETTE[1], spot: null};
       return;
     }
+    case "photoPick": if (state.sheet === "onboard") captureDraft(); return photoInput.click();
+    case "photoDrop": if (state.sheet === "onboard") captureDraft(); return setPhoto(null);
     case "route": state.route = state.route === id ? null : id; renderMap(); return openFriend(id);
     case "meet": return logMeet(id);
     case "joinFree": return toggleJoinFree(id);
@@ -772,6 +990,23 @@ document.addEventListener("click", e => {
     case "toggleGroup": return toggleGroup(id, el.dataset.name);
     case "clearGroups": return clearGroups(id);
     case "remove": if (armTap(el)) return; disarm(); removeFriend(id); return state.sheet === "friend" ? closeSheet() : openFriends();
+    case "safety": return openSafety(id);
+    case "block": if (armTap(el)) return; disarm(); blockPerson(id); return closeSheet();
+    case "unblock": unblockPerson(id); return state.sheet === "safety" ? closeSheet() : undefined;
+    case "report": return openReport(id);
+    case "repReason":
+      state.report.reason = el.dataset.reason;
+      return document.querySelectorAll("#repReasons button").forEach(b => b.setAttribute("aria-pressed", String(b === el)));
+    case "repBlock":
+      state.report.block = !state.report.block;
+      return el.setAttribute("aria-checked", String(state.report.block));
+    case "sendReport": {
+      if (!state.report.reason) return toast(T[state.lang].reportNeed);
+      const r = state.report;
+      el.disabled = true;   // one tap, one report
+      setTimeout(() => { el.disabled = false; }, 3000);
+      return sendReport(r, $("repText").value);
+    }
     case "delGroup": if (armTap(el)) return; disarm(); return deleteGroup(el.dataset.name);
     case "setLang": return setLang(el.dataset.lang);
     case "setTheme": return setTheme(el.dataset.theme);
@@ -791,6 +1026,14 @@ document.addEventListener("click", e => {
     case "toggleShare": toggleShare(); return (state.sheet === "me" && !state.placing) ? openMe() : undefined;
     case "changeSpot": return startPlacing("spot");
     case "newPlan": return openPlanForm();
+    case "openPlan": return openPlan(id, el.dataset.owner);
+    case "planMap": return showPlanOnMap(id, el.dataset.owner);
+    case "planPinClose": state.planPin = null; return renderAll();
+    case "planSpot":
+      capturePlanDraft();
+      if (state.planDraft.spot) centreOn(state.planDraft.spot);
+      return startPlacing("plan");
+    case "planSpotClear": capturePlanDraft(); state.planDraft.spot = null; return openPlanForm(state.planDraft);
     case "toggleReshare": {
       state.planReshare = !state.planReshare;
       el.setAttribute("aria-checked", String(state.planReshare));
@@ -815,6 +1058,9 @@ document.addEventListener("click", e => {
       state.planArm = null;
       return removePlan(id);
     case "going": return toggleGoing(id, el.dataset.owner, Number(el.dataset.end));
+    case "decline": return openDecline(id, el.dataset.owner);
+    case "sendDecline": { const d = state.decline; declinePlan(d.id, d.owner, $("cantText").value); return leaveDecline(d); }
+    case "undoDecline": { const d = state.decline; undoDecline(d.id, d.owner); return leaveDecline(d); }
     case "wipe":
       if (!state.wipeArmed) { state.wipeArmed = true; return openMe(); }
       return wipeMe();

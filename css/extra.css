@@ -124,3 +124,69 @@ input[type=date],input[type=time]{width:100%;border:1px solid var(--line);backgr
 .dock .post{flex:0 0 84px;padding:2px 2px 14px}
 .dock .post .plus{font-size:40px;line-height:1;font-weight:700}
 .dock .post small{color:var(--accent-fg);font-size:15px;font-weight:700;line-height:1.15;text-align:center;margin-top:-4px;transform:translateY(-6px)}
+
+/* Plans: a card opens its details, which show the place on a small map; the big map marks the place with a drop. */
+.plan{cursor:pointer}
+.plan h3 button{font:inherit;color:inherit;letter-spacing:inherit;text-align:left;padding:0;overflow-wrap:anywhere}
+.plan .where.link{padding:6px 0;margin:2px 0 -4px;color:var(--accent);text-align:left}
+.plan .where.link span{text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}
+.ptitle{overflow-wrap:anywhere}
+.planacts{display:flex;gap:8px;margin-top:12px}
+.planacts .btn{flex:1;min-height:44px;font-size:14px}
+.pline{margin:0}
+.pline b,.who b{display:block;font-size:15px;overflow-wrap:anywhere}
+.pline small,.who small{display:block;margin-top:2px;font-size:13px;color:var(--muted)}
+.who{display:flex;align-items:center;gap:10px;padding:5px 0}
+.who .av-mini{width:32px;height:32px;margin:0;border:0}
+/* The corners are drawn over the map: a rounded clip around a WebGL canvas paints the sheet's own corners black in Chromium. */
+.minimap{position:relative;height:170px;margin-top:10px;overflow:hidden;background:var(--land)}
+.minimap::after{content:"";position:absolute;inset:0;border-radius:16px;box-shadow:0 0 0 16px var(--surface);pointer-events:none}
+.minimap #miniSlot,.minimap-gl{position:absolute;inset:0}
+.minimap .drop{position:absolute;left:50%;top:50%;width:34px;height:42px;transform:translate(-50%,-41px);pointer-events:none}
+.minimap button{position:absolute;inset:0;width:100%;height:100%;border-radius:16px}
+.minimap .mattr{position:absolute;right:6px;bottom:4px;max-width:92%;font-size:10px;color:var(--muted);background:var(--veil);padding:1px 6px;border-radius:6px}
+#plSpot .spotstate{margin-top:10px}
+.planpin{height:42px;z-index:2}
+.planpin svg{display:block;filter:drop-shadow(0 3px 5px var(--shadow))}
+.pins.still .pin{pointer-events:none}
+.pins.still .pin:not(.planpin){opacity:.55}
+.planbar[hidden],#gpsBtn[hidden]{display:none}
+.planbar>span{flex:1;min-width:0}
+.planbar b,.planbar small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.planbar small{font-weight:500;opacity:.8}
+.planbar .x{width:40px;padding:0;font-size:20px;display:grid;place-items:center}
+#planBar:not([hidden]) ~ .toasts{top:220px}
+/* Clear of the dock, which is three lines high in Turkish. */
+.zoom,.attr{bottom:calc(136px + env(safe-area-inset-bottom,0px))}
+
+/* Businesses on the map: the logo in a rounded square, and a sheet with address, hours and contacts. */
+.bizpin{width:38px;height:38px}
+.bizpin img{display:block;width:38px;height:38px;object-fit:cover;border-radius:11px;border:2.5px solid var(--surface);background:var(--surface);box-shadow:0 3px 10px -2px var(--shadow)}
+.bizpin .pname{top:42px}
+.bizhead{display:flex;align-items:center;gap:14px}
+.bizhead img{flex:none;width:60px;height:60px;object-fit:cover;border-radius:16px;background:var(--surface-2)}
+.bizhead h2{margin:0;overflow-wrap:anywhere}
+.bizstate{margin:12px 0 0;font-size:14px;font-weight:700;color:var(--muted)}
+.bizstate.open{color:var(--free-strong)}
+.hrow{display:flex;justify-content:space-between;gap:12px;padding:3px 0;font-size:15px}
+.planacts a.btn{display:grid;place-items:center;text-decoration:none}
+
+/* Profile pictures: chosen in the profile, shown wherever the initials are. */
+.photorow{display:flex;align-items:center;gap:14px}
+.photorow>div{flex:1;min-width:0}
+.photorow .av{width:72px;height:72px;font-size:22px}
+.photobtns{display:flex;gap:8px;flex-wrap:wrap}
+.photobtns .btn.small{min-height:40px;padding:8px 14px}
+.photorow .hint{margin-top:6px}
+.head .av.hasph{width:72px;height:72px}
+
+/* Reporting and blocking. */
+.kickrow{flex-wrap:wrap}
+.more-btn{flex:none;width:40px;height:40px;margin-left:auto;border-radius:12px;font-size:20px;font-weight:700;line-height:1;color:var(--muted);display:grid;place-items:center}
+.row>.btn+.more-btn{margin-left:-6px}
+
+/* The answer to a plan: two buttons of the same width. */
+.rsvp{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.rsvp .btn.small{min-height:44px;padding:8px 6px;line-height:1.2}
+.btn.no{background:var(--fg);color:var(--surface)}
+.who small{overflow-wrap:anywhere;white-space:pre-line}
